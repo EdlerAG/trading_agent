@@ -298,6 +298,7 @@ class Settings:
 
     MAX_STORAGE_MB: int = int(os.getenv("MAX_STORAGE_MB", "250"))
     MAX_STORAGE_BYTES: int = int(os.getenv("MAX_STORAGE_MB", "250")) * 1024 * 1024
+    RAM_LIMIT_MB: int = int(os.getenv("RAM_LIMIT_MB", "420"))
     MAX_CARTRIDGES_KEPT: int = 2
     MAX_BACKUPS_KEPT: int = 3
     DB_RETENTION_DAYS: int = 60

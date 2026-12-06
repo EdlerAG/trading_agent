@@ -236,7 +236,7 @@ async def health_check():
     return {
         "status": "ok",
         "ram_rss_mb": rss_mb,
-        "ram_limit_mb": 420,
+        "ram_limit_mb": int(os.getenv("RAM_LIMIT_MB", "420")),
         "active_cartridge": cartridge_name,
         "is_paused": is_paused,
         "timestamp_utc": datetime.now(timezone.utc).isoformat()

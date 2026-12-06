@@ -620,7 +620,7 @@ class TelegramBotService(IService):
                     f"• <b>Баланс гаманця USDT:</b> <b>${pf['usdt_wallet_balance']:,.2f}</b>\n"
                     f"• <b>BNB (знижка -10% комісій):</b> <code>{pf['bnb_fee_burn_balance']:.4f} BNB</code>\n"
                     f"• <b>BFUSD (дохідна застава 5-8% APR):</b> <code>${pf['bfusd_collateral_balance']:,.2f}</code> (Multi-Asset: {'✅' if pf['multi_assets_margin'] else 'OFF'})\n"
-                    f"• <b>Споживання RAM:</b> <code>{pf['ram_rss_mb']:.1f} MB / 420 MB</code>"
+                    f"• <b>Споживання RAM:</b> <code>{pf['ram_rss_mb']:.1f} MB / {int(os.getenv('RAM_LIMIT_MB', str(settings.RAM_LIMIT_MB)))} MB</code>"
                 )
             else:
                 await self.send_alert("⚠️ Сервіс шлюзу ще ініціалізується.")
@@ -731,7 +731,7 @@ class TelegramBotService(IService):
                 f"═══════════════════════\n"
                 f"• <b>Активне ядро:</b> <code>{meta['active_cartridge']}</code> ({meta['architecture']})\n"
                 f"• <b>Резервна модель:</b> <code>{meta['previous_cartridge'] or '—'}</code>\n"
-                f"• <b>RAM (VmRSS):</b> <code>{res['ram_rss_mb']:.1f} MB / 420 MB</code>\n"
+                f"• <b>RAM (VmRSS):</b> <code>{res['ram_rss_mb']:.1f} MB / {int(os.getenv('RAM_LIMIT_MB', str(settings.RAM_LIMIT_MB)))} MB</code>\n"
                 f"• <b>Диск (storage/):</b> <code>{res['storage_used_mb']:.1f} MB / {res['storage_limit_mb']} MB</code>\n"
                 f"───────────────────────\n"
                 f"Надішліть у чат <code>*.joblib</code> (Hot-Swap) або <code>*.py</code> / <code>*.zip</code> для OTA-оновлення без SSH.",
