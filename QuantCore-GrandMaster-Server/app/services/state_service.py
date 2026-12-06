@@ -27,6 +27,8 @@ class StateService(IService):
         "daily_starting_equity",
         "peak_equity",
         "demo_wallet_anchor",
+        "last_transfer_tran_id",
+        "applied_transfer_ids",
         "last_reset_date",
         "coins",
         "latest_telemetry",
@@ -53,6 +55,8 @@ class StateService(IService):
         self.daily_starting_equity: float = 0.0
         self.peak_equity: float = 0.0
         self.demo_wallet_anchor: float = 0.0
+        self.last_transfer_tran_id: str = ""
+        self.applied_transfer_ids: List[str] = []
         self.last_reset_date: Optional[str] = None
         self.coins: Dict[str, CoinStateDTO] = {}
         self.latest_telemetry: Dict[str, Any] = {}
@@ -121,6 +125,9 @@ class StateService(IService):
             self.daily_starting_equity = float(data.get("daily_starting_equity", 0.0))
             self.peak_equity = float(data.get("peak_equity", 0.0))
             self.demo_wallet_anchor = float(data.get("demo_wallet_anchor", 0.0) or 0.0)
+            self.last_transfer_tran_id = str(data.get("last_transfer_tran_id", "") or "")
+            raw_tids = data.get("applied_transfer_ids")
+            self.applied_transfer_ids = [str(x) for x in raw_tids] if isinstance(raw_tids, list) else []
             self.last_reset_date = data.get("last_reset_date")
             self.last_candle_ts = str(data.get("last_candle_ts", ""))
             saved_tel = data.get("latest_telemetry")
@@ -192,6 +199,8 @@ class StateService(IService):
             "daily_starting_equity": round(self.daily_starting_equity, 2),
             "peak_equity": round(self.peak_equity, 2),
             "demo_wallet_anchor": round(self.demo_wallet_anchor, 4),
+            "last_transfer_tran_id": self.last_transfer_tran_id,
+            "applied_transfer_ids": self.applied_transfer_ids[-100:],
             "last_reset_date": self.last_reset_date,
             "last_candle_ts": self.last_candle_ts,
             "latest_telemetry": self.latest_telemetry,

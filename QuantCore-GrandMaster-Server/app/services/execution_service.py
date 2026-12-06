@@ -1497,6 +1497,37 @@ class MultiAssetExecutionOrchestrator(IService):
                     if inc_events is not None:
                         self._db.record_v2_income_ledger(inc_events)
                         self._last_income_backfill_done = True
+                        # Корекція peak_equity при зовнішньому виводі коштів (TRANSFER < 0) без подвійного віднімання
+                        applied_ids = set(getattr(self._state, "applied_transfer_ids", []) or [])
+                        last_tid = str(getattr(self._state, "last_transfer_tran_id", "") or "")
+                        if last_tid:
+                            applied_ids.add(last_tid)
+                        delta_transfer_usd = 0.0
+                        newest_tid = last_tid
+                        for ev in inc_events:
+                            if not isinstance(ev, dict):
+                                continue
+                            if str(ev.get("income_type") or "").upper() != "TRANSFER":
+                                continue
+                            tid = str(ev.get("tran_id") or "").strip()
+                            if not tid or tid in applied_ids:
+                                continue
+                            applied_ids.add(tid)
+                            self._state.applied_transfer_ids.append(tid)
+                            newest_tid = tid
+                            delta_transfer_usd += float(ev.get("income_usdt") or 0.0)
+                        if newest_tid and newest_tid != last_tid:
+                            self._state.last_transfer_tran_id = newest_tid
+                            if len(self._state.applied_transfer_ids) > 100:
+                                self._state.applied_transfer_ids = self._state.applied_transfer_ids[-100:]
+                        if delta_transfer_usd < 0.0 and float(getattr(self._state, "peak_equity", 0.0) or 0.0) > 0.0:
+                            old_peak = float(self._state.peak_equity)
+                            new_peak = max(float(total_equity), old_peak - abs(delta_transfer_usd))
+                            self._state.peak_equity = new_peak
+                            self._state.save_snapshot()
+                            self._logger.info(
+                                f"💸 [Withdrawal Guard] TRANSFER=${delta_transfer_usd:+.2f} -> peak_equity ${old_peak:.2f} -> ${new_peak:.2f}"
+                            )
                 except Exception as ie:
                     self._logger.debug(f"[V2] Помилка опитування income ledger: {ie}")
 

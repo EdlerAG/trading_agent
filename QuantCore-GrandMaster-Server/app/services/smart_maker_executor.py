@@ -16,8 +16,12 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+import json
 import logging
 import math
+import os
+from pathlib import Path
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, Set, Tuple
@@ -40,6 +44,9 @@ class SmartMakerConfig:
     concurrency: int = 8
     post_only_backoff_sec: float = 0.15
     max_order_budget_sec: float = 18.0
+    basis_guard_mode: str = "OBSERVE"
+    basis_z_threshold: float = 1.5
+    basis_delay_sec: float = 60.0
     vip0_maker_fee_bps: float = 2.0
     vip0_taker_fee_bps: float = 5.0
 
@@ -63,6 +70,9 @@ class SmartMakerConfig:
             concurrency=max(1, int(getattr(cfg_obj, "SMART_MAKER_CONCURRENCY", 8))),
             post_only_backoff_sec=max(0.05, float(getattr(cfg_obj, "SMART_MAKER_POST_ONLY_BACKOFF_SEC", 0.15))),
             max_order_budget_sec=max(1.0, float(getattr(cfg_obj, "SMART_MAKER_MAX_ORDER_BUDGET_SEC", 18.0))),
+            basis_guard_mode=str(getattr(cfg_obj, "SMART_MAKER_BASIS_GUARD_MODE", "OBSERVE")).strip().upper() or "OBSERVE",
+            basis_z_threshold=max(0.1, float(getattr(cfg_obj, "SMART_MAKER_BASIS_Z_THRESHOLD", 1.5))),
+            basis_delay_sec=max(0.0, float(getattr(cfg_obj, "SMART_MAKER_BASIS_DELAY_SEC", 60.0))),
         )
 
 
@@ -113,6 +123,9 @@ class SmartMakerTelemetry:
     order_status: str = "REJECTED"
     fallback_reason: str = ""
     sl_rearmed_after_2022: bool = False
+    basis_z_60m: Optional[float] = None
+    basis_guard_adverse: bool = False
+    basis_guard_action: str = ""
 
     def to_diag_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -296,6 +309,33 @@ def _extract_fill_tuple(
     return f_qty, avg_px, explicit_fee, st, oid
 
 
+def read_latest_v4_basis_z(symbol: str, v4_lake_dir: Optional[str] = None) -> Optional[float]:
+    """Легкий 1-файловий читач останнього spot_perp_basis_z_60m із локального v4_lake (ігнорує 1000PEPEUSDT)."""
+    clean = ccxt_to_symbol(symbol)
+    if clean == "1000PEPEUSDT":
+        return None
+    base_dir = Path(v4_lake_dir or os.getenv("V4_LAKE_DIR", "") or (Path(__file__).resolve().parents[3] / "data" / "v4_lake"))
+    if not base_dir.exists():
+        return None
+    today_dir = base_dir / datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    candidates = [today_dir / f"{clean}.jsonl", base_dir / f"{clean}.jsonl"]
+    for fp in candidates:
+        if not fp.is_file():
+            continue
+        try:
+            lines = fp.read_text(encoding="utf-8", errors="ignore").strip().splitlines()
+            if not lines:
+                return None
+            rec = json.loads(lines[-1])
+            val = rec.get("spot_perp_basis_z_60m")
+            if val is not None:
+                fval = float(val)
+                return fval if math.isfinite(fval) else None
+        except Exception:
+            return None
+    return None
+
+
 class SmartMakerExecutor:
     """Асинхронний виконавець `Smart Maker` Post-Only Chase із захисним реєстром `active_chase_symbols`."""
 
@@ -339,6 +379,7 @@ class SmartMakerExecutor:
         active_sl_price: float = 0.0,
         force_market: bool = False,
         cfg: Optional[SmartMakerConfig] = None,
+        basis_z_60m: Optional[float] = None,
     ) -> SmartMakerResult:
         eff_cfg = cfg or SmartMakerConfig.from_settings(settings)
         t_start = self._clock_fn()
@@ -468,6 +509,29 @@ class SmartMakerExecutor:
 
         try:
             if use_passive_chase:
+                # Micro-Timing Guard по spot_perp_basis_z_60m (ігнорується для 1000PEPEUSDT)
+                bg_mode = str(getattr(eff_cfg, "basis_guard_mode", "OBSERVE")).upper()
+                if bg_mode in ("OBSERVE", "ACTIVE") and clean_sym != "1000PEPEUSDT":
+                    eff_bz = basis_z_60m if basis_z_60m is not None else read_latest_v4_basis_z(clean_sym)
+                    if eff_bz is not None and math.isfinite(float(eff_bz)):
+                        bz_val = float(eff_bz)
+                        z_thr = float(getattr(eff_cfg, "basis_z_threshold", 1.5))
+                        is_adv = (bz_val > z_thr) if side == "buy" else (bz_val < -z_thr)
+                        tel.basis_z_60m = bz_val
+                        tel.basis_guard_adverse = is_adv
+                        if bg_mode == "OBSERVE":
+                            tel.basis_guard_action = "OBSERVED"
+                        elif bg_mode == "ACTIVE" and is_adv:
+                            delay_s = min(
+                                float(getattr(eff_cfg, "basis_delay_sec", 60.0)),
+                                max(0.0, order_deadline - self._clock_fn()),
+                            )
+                            if delay_s > 0.0:
+                                await self._sleep_fn(delay_s)
+                            tel.basis_guard_action = "DELAYED"
+                        else:
+                            tel.basis_guard_action = "PASS"
+
                 cur_bbo = arr_bbo
                 for attempt in range(1, eff_cfg.max_attempts + 1):
                     if self._clock_fn() >= order_deadline:

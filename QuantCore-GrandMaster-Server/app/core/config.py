@@ -283,6 +283,9 @@ class Settings:
     STRICT_STARTUP_PREFLIGHT: bool = os.getenv("STRICT_STARTUP_PREFLIGHT", "true").lower() == "true"
     MIN_BNB_FEE_RESERVE_USD: float = float(os.getenv("MIN_BNB_FEE_RESERVE_USD", "10.0"))
     STOP_LOSS_WORKING_TYPE: str = os.getenv("STOP_LOSS_WORKING_TYPE", "MARK_PRICE").strip().upper() or "MARK_PRICE"
+    SMART_MAKER_BASIS_GUARD_MODE: str = os.getenv("SMART_MAKER_BASIS_GUARD_MODE", "OBSERVE").strip().upper() or "OBSERVE"
+    SMART_MAKER_BASIS_Z_THRESHOLD: float = float(os.getenv("SMART_MAKER_BASIS_Z_THRESHOLD", "1.5"))
+    SMART_MAKER_BASIS_DELAY_SEC: float = float(os.getenv("SMART_MAKER_BASIS_DELAY_SEC", "60.0"))
 
     # V58.0 Breakthrough: Intra-Candle ATR Stop-Loss & Sub-Candle MFE Harvester
     EMERGENCY_SL_ATR_MULT: float = 1.35
