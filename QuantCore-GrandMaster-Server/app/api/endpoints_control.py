@@ -111,11 +111,6 @@ async def reset_and_clean_history(request: Request, _: str = Depends(verify_admi
     container.state_service.demo_wallet_anchor = 0.0
     container.state_service.last_candle_ts = ""
     container.state_service.save_snapshot()
-    if getattr(container, "shadow_arena", None) is not None:
-        container.shadow_arena._bots.clear()
-        container.shadow_arena._last_ts = ""
-        container.shadow_arena._init_default_bots()
-        container.shadow_arena._save_state()
     cart = container.cartridge_service.cartridge
     if hasattr(cart, "reset_live_buckets"):
         cart.reset_live_buckets()

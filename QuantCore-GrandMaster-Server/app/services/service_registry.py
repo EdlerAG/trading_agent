@@ -80,25 +80,15 @@ class ApplicationContainer:
 
     def __init__(self, logger: logging.Logger) -> None:
         self.logger = logger
-        is_v2_family = settings.CARTRIDGE_ENGINE in ("v2", "v3", "v4", "v5", "v6", "qv3", "qv3_convex")
 
         self.state_service = StateService()
-        if settings.ENABLE_ONLINE_LEARNING and not is_v2_family:
-            from app.services.online_adaptation_service import OnlineAdaptationService
-            self.online_learner: Any = OnlineAdaptationService()
-        else:
-            self.online_learner = _NoOpOnlineLearner()
+        self.online_learner: Any = _NoOpOnlineLearner()
 
         self.db_service = DatabaseService()
         self.cartridge_service = CartridgeLoaderService(logger=logger)
         self.exchange_service = ExchangeCcxtService(logger=logger, db_service=self.db_service)
         self.market_data_service = MarketDataService(logger=logger, exchange_service=self.exchange_service)
-
-        if not is_v2_family:
-            from app.services.currency_governor_service import CurrencyGovernorService
-            self.currency_governor: Optional[Any] = CurrencyGovernorService(logger=logger, state_service=self.state_service)
-        else:
-            self.currency_governor = None
+        self.currency_governor: Optional[Any] = None
 
         self.risk_guard = RiskGuardService(
             logger=logger,
@@ -107,17 +97,8 @@ class ApplicationContainer:
             exchange_service=self.exchange_service,
         )
 
-        if settings.ENABLE_NEWS_SENTIMENT and not is_v2_family:
-            from app.services.news_ai_service import NewsAiService
-            self.news_service: Any = NewsAiService()
-        else:
-            self.news_service = _NoOpNewsService()
-
-        if settings.ENABLE_SHADOW_ARENA:
-            from app.services.shadow_arena_service import ShadowArenaService
-            self.shadow_arena: Optional[Any] = ShadowArenaService(logger=logger, db_service=self.db_service)
-        else:
-            self.shadow_arena = None
+        self.news_service: Any = _NoOpNewsService()
+        self.shadow_arena: Optional[Any] = None
 
         self.orchestrator = MultiAssetExecutionOrchestrator(
             logger=logger,
@@ -128,9 +109,7 @@ class ApplicationContainer:
             online_learner=self.online_learner,
             news_service=self.news_service,
             market_data_service=self.market_data_service,
-            currency_governor=self.currency_governor,
         )
-        self.orchestrator.bind_shadow_arena(self.shadow_arena)
         self.orchestrator.bind_risk_guard(self.risk_guard)
         self.risk_guard.bind_orchestrator(self.orchestrator)
 
@@ -142,7 +121,7 @@ class ApplicationContainer:
             news_service=self.news_service,
             orchestrator=self.orchestrator,
         )
-        self.telegram_bot.bind_extra_services(exchange_service=self.exchange_service, shadow_arena=self.shadow_arena)
+        self.telegram_bot.bind_extra_services(exchange_service=self.exchange_service)
         self.orchestrator.bind_telegram_sender(self.telegram_bot)
 
         if settings.ENABLE_WS_SENTINEL:

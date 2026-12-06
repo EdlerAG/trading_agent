@@ -11,20 +11,11 @@ from app.core.events import event_bus, EventType
 from app.domain.interfaces import IService, IAlphaCartridge
 
 
-def _lazy_v58_cartridge_cls():
-    try:
-        from app.cartridges.v58_grand_master_cartridge import V58GrandMasterCartridge
-        return V58GrandMasterCartridge
-    except ImportError:
-        return None
-
-
 class CartridgeLoaderService(IService):
     """
-    Сервіс керування картриджами ШІ-моделей (.joblib) покоління QuantCore V58.0 Pure SOTA:
-    - Автоматично знаходить та завантажує найновіший мультивалютний бандл при старті.
-    - Якщо файлу .joblib на диску ще немає — запускає автономне ядро V58 Pure SOTA.
-    - Підтримує гарячу заміну (Hot-Swap) моделі з Telegram або Web-інтерфейсу за 1.5 сек без рестарту.
+    Сервіс керування картриджами ШІ-моделей (.joblib) покоління QuantCore V6.3-A:
+    - Канонічний картридж: V2MultiSleeveCartridge (`CARTRIDGE_ENGINE=v6`, `quant_v2/`).
+    - Підтримує гарячу заміну (Hot-Swap) моделі з Telegram або Web-інтерфейсу без рестарту.
     """
 
     __slots__ = ("_logger", "_active_cartridge", "_active_filename", "_previous_filename")
@@ -32,7 +23,7 @@ class CartridgeLoaderService(IService):
     def __init__(self, logger: logging.Logger) -> None:
         self._logger = logger
         self._active_cartridge: Optional[IAlphaCartridge] = None
-        self._active_filename: str = "v58_autonomous_sota"
+        self._active_filename: str = "v6_multi_sleeve"
         self._previous_filename: str = ""
 
     @property
@@ -52,12 +43,8 @@ class CartridgeLoaderService(IService):
                 self._active_cartridge = self._make_v2_cartridge(settings.CARTRIDGE_ENGINE)
                 self._active_filename = f"{settings.CARTRIDGE_ENGINE}_multi_sleeve"
             else:
-                v58_cls = _lazy_v58_cartridge_cls()
-                if v58_cls is None:
-                    raise RuntimeError("Proprietary cartridge module not installed locally")
-                self._active_cartridge = v58_cls(
-                    filename="v58_autonomous_sota",
-                    bundle={"symbols": list(settings.DEFAULT_SYMBOLS), "assets": {}},
+                raise RuntimeError(
+                    f"Непідтримуваний CARTRIDGE_ENGINE={settings.CARTRIDGE_ENGINE!r}; використовуйте v6 (V2MultiSleeveCartridge)."
                 )
         return self._active_cartridge
 
@@ -105,24 +92,11 @@ class CartridgeLoaderService(IService):
 
         candidates = self.list_available_cartridges()
         if not candidates:
-            v58_cls = _lazy_v58_cartridge_cls()
-            if v58_cls is None:
-                raise RuntimeError("Proprietary cartridge module not installed locally")
-            self._logger.info("ℹ️ Зовнішніх .joblib у storage/cartridges/ поки немає. Активовано автономне SOTA ядро V58.0.")
-            self._active_cartridge = v58_cls(
-                filename="v58_autonomous_sota",
-                bundle={"symbols": list(settings.DEFAULT_SYMBOLS), "assets": {}},
+            raise RuntimeError(
+                f"Непідтримуваний CARTRIDGE_ENGINE={settings.CARTRIDGE_ENGINE!r} і немає .joblib у storage/cartridges/."
             )
-            return
 
-        preferred = candidates[0]
-        for cand in candidates:
-            c_low = cand.lower()
-            if any(k in c_low for k in ("v58", "v480", "v400", "v53", "v52", "v51", "pure_sota", "sota", "quantum")):
-                preferred = cand
-                break
-
-        self.load_cartridge_by_name(preferred)
+        self.load_cartridge_by_name(candidates[0])
 
     async def shutdown(self) -> None:
         self._active_cartridge = None
@@ -147,15 +121,12 @@ class CartridgeLoaderService(IService):
         if not isinstance(raw_bundle, dict):
             raise ValueError(f"Файл '{filename}' не є коректним словником картриджа QuantCore.")
 
-        eng_tag = str(raw_bundle.get("engine", "")).lower()
+        eng_tag = str(raw_bundle.get("engine", "v6")).lower()
         if eng_tag in ("v2", "v3", "v4", "v5", "v6"):
             from app.cartridges.v2_multi_sleeve_cartridge import V2MultiSleeveCartridge
             return V2MultiSleeveCartridge(symbols=raw_bundle.get("symbols"), engine_ver=eng_tag)
 
-        v58_cls = _lazy_v58_cartridge_cls()
-        if v58_cls is None:
-            raise RuntimeError("Proprietary cartridge module not installed locally")
-        return v58_cls(filename=filename, bundle=raw_bundle)
+        raise ValueError(f"Непідтримуваний engine='{eng_tag}' у картриджі '{filename}' (очікується v2..v6).")
 
     def load_cartridge_by_name(self, filename: str) -> Dict[str, Any]:
         safe_name = os.path.basename(filename)
@@ -167,11 +138,7 @@ class CartridgeLoaderService(IService):
         raw_bundle = joblib.load(full_path)
         new_cartridge = self._instantiate_adapter(safe_name, raw_bundle)
 
-        if (
-            self._active_filename
-            and self._active_filename != "v58_autonomous_sota"
-            and self._active_filename != safe_name
-        ):
+        if self._active_filename and self._active_filename != safe_name:
             self._previous_filename = self._active_filename
 
         self._active_cartridge = new_cartridge

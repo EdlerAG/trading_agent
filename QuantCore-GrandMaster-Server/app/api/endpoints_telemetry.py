@@ -37,16 +37,11 @@ async def get_terminal_state(request: Request, auth_role: str = Depends(verify_a
 
     st_data = container.state_service.get_full_state_dict()
     cart_meta = container.cartridge_service.get_metadata()
-    online_meta = container.online_learner.get_summary_dict()
+    online_meta = {"status": "DISABLED_BY_CONFIG", "enabled": False}
     res_meta = memory_guard.get_resource_telemetry(cart_meta["active_cartridge"])
-    news_meta = (
-        container.news_service.get_cached_info()
-        if getattr(container, "news_service", None) is not None
-        else {"status": "DISABLED_BY_CONFIG", "enabled": False, "headlines": []}
-    )
-    arena_obj = getattr(container, "shadow_arena", None)
-    arena_meta = arena_obj.get_leaderboard() if arena_obj is not None else []
-    arena_status = "ACTIVE" if arena_obj is not None else "DISABLED_BY_CONFIG"
+    news_meta = {"status": "DISABLED_BY_CONFIG", "enabled": False, "headlines": []}
+    arena_meta: list = []
+    arena_status = "DISABLED_BY_CONFIG"
     ws_obj = getattr(container, "ws_sentinel", None)
     ws_status = (
         "OBSERVE_ONLY"
@@ -186,11 +181,8 @@ async def get_news_intelligence(
 
 @router.get("/arena")
 async def get_shadow_arena_leaderboard(request: Request, _: str = Depends(verify_api_access)):
-    """Турнірна таблиця Shadow Arena (6 паралельних віртуальних моделей на живих свічках)."""
-    container = getattr(request.app.state, "container", None)
-    if container is None or getattr(container, "shadow_arena", None) is None:
-        return {"ok": False, "leaderboard": []}
-    return {"ok": True, "leaderboard": container.shadow_arena.get_leaderboard()}
+    """Shadow Arena вимкнено в QuantCore V6.3-A."""
+    return {"ok": False, "leaderboard": []}
 
 
 @router.get("/system/preflight")

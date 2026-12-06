@@ -37,11 +37,9 @@ class MultiAssetExecutionOrchestrator(IService):
         "_learner",
         "_news",
         "_market_data",
-        "_governor",
         "_risk_guard",
         "_tg_sender",
         "_ws_sentinel",
-        "_shadow_arena",
         "_last_backup_date",
         "_last_daily_report_date",
         "_last_bnb_check_date",
@@ -62,10 +60,9 @@ class MultiAssetExecutionOrchestrator(IService):
         db_service: DatabaseService,
         exchange_service: IExchangeGateway,
         cartridge_service: CartridgeLoaderService,
-        online_learner: IOnlineLearner,
-        news_service: Any,
+        online_learner: Optional[IOnlineLearner] = None,
+        news_service: Optional[Any] = None,
         market_data_service: Optional[Any] = None,
-        currency_governor: Optional[Any] = None,
     ) -> None:
         self._logger = logger
         self._state = state_service
@@ -75,11 +72,9 @@ class MultiAssetExecutionOrchestrator(IService):
         self._learner = online_learner
         self._news = news_service
         self._market_data = market_data_service
-        self._governor = currency_governor
         self._risk_guard: Optional[Any] = None
         self._tg_sender = None
         self._ws_sentinel = None
-        self._shadow_arena = None
         self._last_backup_date = datetime.now(timezone.utc).date()
         self._last_daily_report_date = datetime.now(timezone.utc).date()
         self._last_bnb_check_date = None
@@ -127,9 +122,6 @@ class MultiAssetExecutionOrchestrator(IService):
 
     def bind_ws_sentinel(self, ws_sentinel) -> None:
         self._ws_sentinel = ws_sentinel
-
-    def bind_shadow_arena(self, arena_service) -> None:
-        self._shadow_arena = arena_service
 
     def bind_risk_guard(self, risk_guard) -> None:
         self._risk_guard = risk_guard
@@ -628,10 +620,8 @@ class MultiAssetExecutionOrchestrator(IService):
         if auto_exit_notes:
             await self._send_alert("🚨 <b>[Auto-Exit Guard: Delisting / Funding Bleed]</b>\n" + "\n".join(auto_exit_notes))
 
-        # Для V58 використовуємо CurrencyGovernor; у V2..V6 режим монет вже враховано у float64 всередині картриджа (без round 1e-4!),
-        # а зверху накладаємо жорсткий серверний ліміт RiskGuard <= 2.25x!
-        if self._governor is not None and not is_multi_sleeve_family:
-            portfolio_dto = self._governor.enforce_currency_rules(portfolio_dto)
+        # У V2..V6 режим монет вже враховано у float64 всередині картриджа;
+        # зверху накладаємо жорсткий серверний ліміт RiskGuard <= 2.25x!
         if self._risk_guard is not None and is_multi_sleeve_family and hasattr(self._risk_guard, "enforce_gross_leverage_cap"):
             portfolio_dto = self._risk_guard.enforce_gross_leverage_cap(portfolio_dto, max_gross=eff_max_lev)
 
@@ -1700,26 +1690,7 @@ class MultiAssetExecutionOrchestrator(IService):
             except Exception:
                 pass
 
-        # 5d. Shadow Arena: паралельне оцінювання 6 моделей/тірів на тих самих живих свічках і спредах!
-        arena_board: List[Dict[str, Any]] = []
-        if self._shadow_arena is not None and settings.ENABLE_SHADOW_ARENA and (is_new_candle or force_recalc):
-            try:
-                sp_map = {s: float(m.get("spread_bps", 0.0)) for s, m in (micro_snap or {}).items()}
-                arena_board = await asyncio.to_thread(
-                    self._shadow_arena.step_all,
-                    candle_ts,
-                    candles_map,
-                    coin_prices,
-                    funding_rates_map or {},
-                    coin_bias_map,
-                    sp_map,
-                )
-            except Exception as ae:
-                self._logger.debug(f"[ShadowArena] Step skipped: {ae}")
-
         # 6. Збереження телеметрії, стану та SQLite зрізу
-        if not is_v2_engine:
-            self._learner.save_state()
         calc_ms = round((time.time() - t0) * 1000.0, 1)
         active_coins_cnt = sum(1 for c in self._state.coins.values() if abs(c.current_pos_qty) > 0)
 
@@ -1772,7 +1743,7 @@ class MultiAssetExecutionOrchestrator(IService):
             "stop_cooldowns": extra_tel.get("stop_cooldowns") or {},
             "skipped_exec": skipped_exec,
             "skipped_counts": skipped_counts,
-            "shadow_arena": arena_board,
+            "shadow_arena": [],
             "equity_bridge": eq_bridge,
             "ntp_clock_skew_ms": self._last_ntp_skew_ms,
         }

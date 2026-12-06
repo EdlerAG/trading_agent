@@ -278,8 +278,7 @@ class MarketDataService(IService):
     ) -> Dict[str, pd.DataFrame]:
         """
         Конкурентно завантажує свічки та ставки фінансування (funding rates) для всіх монет кошика.
-        Записує отримане значення ставки у колонку df["funding_rate"] кожної монети, щоб ознака funding_rate_z
-        у feature_pipe_v58.py працювала на реальних даних біржі.
+        Записує отримане значення ставки у колонку df["funding_rate"] кожної монети для V6 Multi-Sleeve.
         """
         candles_map: Dict[str, pd.DataFrame] = {}
         sem = asyncio.Semaphore(8)

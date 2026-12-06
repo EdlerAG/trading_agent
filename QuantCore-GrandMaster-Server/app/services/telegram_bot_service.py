@@ -36,7 +36,6 @@ class TelegramBotService(IService):
         "_news",
         "_orchestrator",
         "_exchange",
-        "_shadow_arena",
         "_last_update_id",
         "_synced",
     )
@@ -51,21 +50,15 @@ class TelegramBotService(IService):
         "enums.py": "app/domain",
         "schemas.py": "app/domain",
         "interfaces.py": "app/domain",
-        "feature_pipe_v58.py": "app/cartridges",
-        "v58_grand_master_cartridge.py": "app/cartridges",
         "v2_multi_sleeve_cartridge.py": "app/cartridges",
         "cartridge_loader.py": "app/cartridges",
         "state_service.py": "app/services",
-        "online_adaptation_service.py": "app/services",
         "database_service.py": "app/services",
         "exchange_ccxt_service.py": "app/services",
         "market_data_service.py": "app/services",
-        "currency_governor_service.py": "app/services",
         "risk_guard_service.py": "app/services",
         "ws_sentinel_service.py": "app/services",
-        "news_ai_service.py": "app/services",
         "execution_service.py": "app/services",
-        "shadow_arena_service.py": "app/services",
         "telegram_bot_service.py": "app/services",
         "service_registry.py": "app/services",
         "router.py": "app/api",
@@ -91,13 +84,11 @@ class TelegramBotService(IService):
         self._news = news_service
         self._orchestrator = orchestrator
         self._exchange: Any = None
-        self._shadow_arena: Any = None
         self._last_update_id: int = 0
         self._synced: bool = False
 
-    def bind_extra_services(self, exchange_service: Any = None, shadow_arena: Any = None) -> None:
+    def bind_extra_services(self, exchange_service: Any = None) -> None:
         self._exchange = exchange_service
-        self._shadow_arena = shadow_arena
 
     @property
     def name(self) -> str:
@@ -586,23 +577,7 @@ class TelegramBotService(IService):
             await self.send_alert(self._build_radar_text())
 
         elif cmd in ("/arena", "cmd_arena"):
-            if self._shadow_arena is None:
-                await self.send_alert("⚠️ Shadow Arena вимкнена.")
-            else:
-                board = self._shadow_arena.get_leaderboard()
-                medals = {1: "🥇", 2: "🥈", 3: "🥉"}
-                lines = [
-                    "🏆 <b>SHADOW ARENA — ЖИВИЙ ЧЕМПІОНАТ 6 МОДЕЛЕЙ</b>",
-                    "═══════════════════════",
-                ]
-                for r in board:
-                    m_ic = medals.get(r["rank"], f"#{r['rank']}")
-                    lines.append(
-                        f"{m_ic} <b>{r['bot_id']}</b> (Старт: <code>${r['initial_equity']:.0f}</code>)\n"
-                        f"   Eq: <b>${r['equity']:,.2f}</b> (<b>{r['return_pct']:+.2f}%</b>) | DD: <code>{r['max_dd_pct']:.2f}%</code>\n"
-                        f"   Gross: <code>{r['gross_lev']:.2f}x</code> | Поз: <code>{r['active_positions']}</code> | Угод: <code>{r['trades_count']}</code>"
-                    )
-                await self.send_alert("\n".join(lines))
+            await self.send_alert("ℹ️ Shadow Arena вимкнено в QuantCore V6.3-A.")
 
         elif cmd in ("/preflight", "cmd_preflight"):
             if self._exchange is not None and hasattr(self._exchange, "run_preflight_diagnostics"):
