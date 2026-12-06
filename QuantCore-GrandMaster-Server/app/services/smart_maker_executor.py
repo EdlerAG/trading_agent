@@ -713,23 +713,25 @@ class SmartMakerExecutor:
                         if hasattr(self._adapter, "wait_order_update") and getattr(self._adapter, "_order_waiter", None) is not None:
                             chk_ord = await self._adapter.wait_order_update(oid, sleep_slice)
                             if chk_ord is None:
-                                chk_ord = await self._adapter.fetch_order_by_id(clean_sym, oid)
+                                if not (hasattr(self._adapter, "is_user_stream_connected") and self._adapter.is_user_stream_connected()):
+                                    chk_ord = await self._adapter.fetch_order_by_id(clean_sym, oid)
                         else:
                             await self._sleep_fn(sleep_slice)
                             chk_ord = await self._adapter.fetch_order_by_id(clean_sym, oid)
 
-                        f_qc, f_pxc, f_feec, st_c, _ = _extract_fill_tuple(chk_ord, limit_px)
-                        if st_c in ("closed", "filled"):
-                            _record_maker_fill(oid, f_qc if f_qc > 0.0 else rem_qty, f_pxc, f_feec)
-                            active_limit_order_id = None
-                            filled_in_poll = True
-                            break
-                        if st_c in ("canceled", "expired", "rejected"):
-                            if f_qc > 0.0:
-                                _record_maker_fill(oid, f_qc, f_pxc, f_feec)
-                            active_limit_order_id = None
-                            filled_in_poll = True
-                            break
+                        if chk_ord is not None:
+                            f_qc, f_pxc, f_feec, st_c, _ = _extract_fill_tuple(chk_ord, limit_px)
+                            if st_c in ("closed", "filled"):
+                                _record_maker_fill(oid, f_qc if f_qc > 0.0 else rem_qty, f_pxc, f_feec)
+                                active_limit_order_id = None
+                                filled_in_poll = True
+                                break
+                            if st_c in ("canceled", "expired", "rejected"):
+                                if f_qc > 0.0:
+                                    _record_maker_fill(oid, f_qc, f_pxc, f_feec)
+                                active_limit_order_id = None
+                                filled_in_poll = True
+                                break
 
                         # Перевірка свіжого BBO на adverse drift та необхідність reprice
                         poll_bbo = await self._adapter.fetch_bbo_quote(clean_sym, fallback_price=cur_mid)
@@ -942,7 +944,7 @@ class SmartMakerExecutor:
 class CcxtSmartMakerAdapter:
     """Легкий асинхронний адаптер поверх `ExchangeCcxtService` (використовує L1 `bookTicker` без `fetch_order_book`)."""
 
-    __slots__ = ("_svc", "_ws_bbo_getter", "_order_waiter", "_basis_z_getter")
+    __slots__ = ("_svc", "_ws_bbo_getter", "_order_waiter", "_basis_z_getter", "_user_stream_checker")
 
     def __init__(
         self,
@@ -950,11 +952,18 @@ class CcxtSmartMakerAdapter:
         ws_bbo_getter: Optional[Callable[[str], Optional[BBOQuote]]] = None,
         order_waiter: Optional[Callable[[str, float], Awaitable[Optional[Dict[str, Any]]]]] = None,
         basis_z_getter: Optional[Callable[[str], Optional[float]]] = None,
+        user_stream_checker: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._svc = exchange_svc
         self._ws_bbo_getter = ws_bbo_getter
         self._order_waiter = order_waiter
         self._basis_z_getter = basis_z_getter
+        self._user_stream_checker = user_stream_checker
+
+    def is_user_stream_connected(self) -> bool:
+        if self._user_stream_checker is None:
+            return False
+        return bool(self._user_stream_checker())
 
     async def wait_order_update(self, order_id: str, timeout_sec: float) -> Optional[Dict[str, Any]]:
         if self._order_waiter is None:

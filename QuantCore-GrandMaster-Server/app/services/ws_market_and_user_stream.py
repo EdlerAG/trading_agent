@@ -1,11 +1,11 @@
 """
-QuantCore V6.3-B: Realtime WebSocket Market & User Data Hub (`BinanceRealtimeHub`).
+QuantCore V6.3-C: Realtime WebSocket Market & User Data Hub (`BinanceRealtimeHub`).
 
-Zero-blocking-I/O async hub using `websockets` + `orjson`:
-  1. Futures L1 `!bookTicker` RAM cache (`O(1)` `get_bbo(symbol)`).
-  2. Futures User Data Stream (`ORDER_TRADE_UPDATE` -> instant `wait_order_update(order_id, timeout_sec)`).
-  3. Live Mainnet Spot+Perp `spot_perp_basis_z_60m` (`deque(maxlen=60)`, `>= 20` min warmup, `1000PEPEUSDT -> None`).
-  4. Exponential backoff + proactive 23h reconnect.
+True Zero-Idle async hub using `websockets` (`compression=None`) + `orjson`:
+  1. Futures L1 58-symbol combined `@bookTicker` RAM cache (`O(1)` `get_bbo(symbol)`).
+  2. Futures User Data Stream (`ORDER_TRADE_UPDATE` -> busy-spin-free `wait_order_update`).
+  3. 1-minute parallel REST `http_pool` snapshot for `spot_perp_basis_z_60m` (no 24/7 basis WS).
+  4. Exponential backoff + proactive 23h reconnect + bounded order cache (`<= 256`).
 """
 from __future__ import annotations
 
@@ -20,11 +20,16 @@ import orjson
 import websockets
 
 from app.core.config import SYMBOL_SPECS, ccxt_to_symbol, settings
+from app.core.http_client import http_pool
 from app.services.smart_maker_executor import BBOQuote
 
 DEMO_WS_BASE = "wss://fstream.binancefuture.com"
 MAINNET_WS_BASE = "wss://fstream.binance.com"
-MAINNET_SPOT_WS_BASE = "wss://stream.binance.com:9443"
+MAINNET_FUT_BOOKTICKER_REST = "https://fapi.binance.com/fapi/v1/ticker/bookTicker"
+MAINNET_SPOT_BOOKTICKER_REST = "https://api.binance.com/api/v3/ticker/bookTicker"
+
+TERMINAL_ORDER_STATUSES = ("filled", "canceled", "expired", "rejected")
+MAX_ORDER_CACHE_SIZE = 256
 
 TIER1_BASIS_SYMBOLS: Tuple[str, ...] = tuple(
     sym
@@ -38,23 +43,29 @@ TIER1_BASIS_SYMBOLS: Tuple[str, ...] = tuple(
 
 
 class BinanceRealtimeHub:
-    """Async WebSocket hub for L1 bookTicker, User Data Stream, and live basis_z_60m."""
+    """Async WebSocket hub for 58-symbol L1 bookTicker, User Data Stream, and 1m REST basis_z_60m."""
 
     def __init__(
         self,
         logger: Optional[logging.Logger] = None,
         exchange_service: Optional[Any] = None,
         demo_trading: Optional[bool] = None,
+        universe_symbols: Optional[Tuple[str, ...]] = None,
         basis_symbols: Tuple[str, ...] = TIER1_BASIS_SYMBOLS,
     ) -> None:
         self._logger = logger or logging.getLogger("BinanceRealtimeHub")
         self._exchange_service = exchange_service
         self._demo_trading = bool(settings.USE_DEMO_TRADING if demo_trading is None else demo_trading)
+        self._universe_symbols = tuple(
+            ccxt_to_symbol(s) for s in (universe_symbols if universe_symbols is not None else settings.DEFAULT_SYMBOLS)
+        )
         self._basis_symbols = tuple(s.upper() for s in basis_symbols if s.upper() != "1000PEPEUSDT")
 
         self._bbo: Dict[str, BBOQuote] = {}
         self._order_updates: Dict[str, Dict[str, Any]] = {}
         self._order_events: Dict[str, asyncio.Event] = {}
+        self._order_seq: Dict[str, int] = {}
+        self._order_keys: Deque[str] = deque()
         self._user_stream_connected: bool = False
 
         self._mainnet_fut_mid: Dict[str, Tuple[float, float]] = {}
@@ -71,20 +82,13 @@ class BinanceRealtimeHub:
 
     @property
     def book_ticker_url(self) -> str:
-        return f"{self.futures_ws_base}/ws/!bookTicker"
+        if not self._universe_symbols:
+            return f"{self.futures_ws_base}/ws/!bookTicker"
+        streams = "/".join(f"{s.lower()}@bookTicker" for s in self._universe_symbols)
+        return f"{self.futures_ws_base}/stream?streams={streams}"
 
     def user_stream_url(self, listen_key: str) -> str:
         return f"{self.futures_ws_base}/ws/{listen_key}"
-
-    @property
-    def basis_fut_url(self) -> str:
-        streams = "/".join(f"{s.lower()}@bookTicker" for s in self._basis_symbols)
-        return f"{MAINNET_WS_BASE}/stream?streams={streams}"
-
-    @property
-    def basis_spot_url(self) -> str:
-        streams = "/".join(f"{s.lower()}@bookTicker" for s in self._basis_symbols)
-        return f"{MAINNET_SPOT_WS_BASE}/stream?streams={streams}"
 
     # ------------------------------------------------------------------
     # Public O(1) RAM API
@@ -117,15 +121,23 @@ class BinanceRealtimeHub:
     # Pure ingestion helpers (also used directly in unit tests)
     # ------------------------------------------------------------------
     def ingest_book_ticker_payload(self, payload: Dict[str, Any], now_ts: Optional[float] = None) -> None:
-        sym = str(payload.get("s") or "").upper()
+        data = payload.get("data") if ("data" in payload and isinstance(payload.get("data"), dict)) else payload
+        sym = str(data.get("s") or "").upper()
         if not sym:
             return
-        bid = float(payload.get("b") or 0.0)
-        ask = float(payload.get("a") or 0.0)
+        bid = float(data.get("b") or 0.0)
+        ask = float(data.get("a") or 0.0)
         if bid <= 0.0 or ask <= 0.0:
             return
         ts = float(time.time() if now_ts is None else now_ts)
         self._bbo[sym] = BBOQuote(bid=bid, ask=ask, timestamp=ts)
+
+    def _prune_order_cache(self) -> None:
+        while len(self._order_updates) > MAX_ORDER_CACHE_SIZE and self._order_keys:
+            old_oid = self._order_keys.popleft()
+            self._order_updates.pop(old_oid, None)
+            self._order_events.pop(old_oid, None)
+            self._order_seq.pop(old_oid, None)
 
     def ingest_order_trade_update(self, msg: Dict[str, Any]) -> Optional[str]:
         if msg.get("e") != "ORDER_TRADE_UPDATE":
@@ -151,6 +163,12 @@ class BinanceRealtimeHub:
         avg_px = float(o.get("ap") or o.get("p") or 0.0)
         fee_cost = float(o.get("n") or 0.0)
         is_maker = bool(o.get("m", False))
+
+        prev = self._order_updates.get(oid)
+        prev_filled = float(prev.get("filled", 0.0)) if prev is not None else 0.0
+        if prev is None:
+            self._order_keys.append(oid)
+
         self._order_updates[oid] = {
             "id": oid,
             "status": norm_st,
@@ -160,9 +178,14 @@ class BinanceRealtimeHub:
             "fee": {"cost": fee_cost},
             "is_maker": is_maker,
         }
-        ev = self._order_events.get(oid)
-        if ev is not None:
-            ev.set()
+        self._order_seq[oid] = self._order_seq.get(oid, 0) + 1
+        self._prune_order_cache()
+
+        is_terminal = norm_st in TERMINAL_ORDER_STATUSES
+        if is_terminal or filled > prev_filled:
+            ev = self._order_events.get(oid)
+            if ev is not None:
+                ev.set()
         return oid
 
     async def wait_order_update(self, order_id: str, timeout_sec: float) -> Optional[Dict[str, Any]]:
@@ -170,17 +193,22 @@ class BinanceRealtimeHub:
         if not oid:
             return None
         cached = self._order_updates.get(oid)
-        if cached is not None and cached.get("status") in ("filled", "canceled", "expired", "rejected"):
+        if cached is not None and cached.get("status") in TERMINAL_ORDER_STATUSES:
+            self._order_events.pop(oid, None)
             return cached
         ev = self._order_events.get(oid)
         if ev is None:
             ev = asyncio.Event()
             self._order_events[oid] = ev
+        ev.clear()
         try:
             await asyncio.wait_for(ev.wait(), timeout=max(0.01, float(timeout_sec)))
         except asyncio.TimeoutError:
             return None
-        return self._order_updates.get(oid)
+        res = self._order_updates.get(oid)
+        if res is not None and res.get("status") in TERMINAL_ORDER_STATUSES:
+            self._order_events.pop(oid, None)
+        return res
 
     def ingest_basis_tick(self, source: str, payload: Dict[str, Any], now_ts: Optional[float] = None) -> None:
         sym = str(payload.get("s") or "").upper()
@@ -214,6 +242,42 @@ class BinanceRealtimeHub:
             sampled += 1
         return sampled
 
+    async def _poll_basis_rest_once(self) -> int:
+        if not self._basis_symbols:
+            return 0
+        client = http_pool.get()
+        r_fut, r_spot = await asyncio.gather(
+            client.get(MAINNET_FUT_BOOKTICKER_REST, timeout=8.0),
+            client.get(MAINNET_SPOT_BOOKTICKER_REST, timeout=8.0),
+        )
+        r_fut.raise_for_status()
+        r_spot.raise_for_status()
+        fut_rows = orjson.loads(r_fut.content)
+        spot_rows = orjson.loads(r_spot.content)
+        now_ts = time.time()
+        fut_map: Dict[str, float] = {}
+        for row in fut_rows:
+            sym = str(row.get("symbol") or "").upper()
+            if sym in self._basis_hist:
+                b = float(row.get("bidPrice") or 0.0)
+                a = float(row.get("askPrice") or 0.0)
+                if b > 0.0 and a > 0.0:
+                    fut_map[sym] = 0.5 * (b + a)
+        sampled = 0
+        for row in spot_rows:
+            sym = str(row.get("symbol") or "").upper()
+            f_mid = fut_map.get(sym)
+            if f_mid is None:
+                continue
+            b = float(row.get("bidPrice") or 0.0)
+            a = float(row.get("askPrice") or 0.0)
+            if b > 0.0 and a > 0.0:
+                s_mid = 0.5 * (b + a)
+                basis_bps = ((f_mid / s_mid) - 1.0) * 10_000.0
+                self._basis_hist[sym].append(basis_bps)
+                sampled += 1
+        return sampled
+
     # ------------------------------------------------------------------
     # Background loops (23h proactive reconnect + exponential backoff)
     # ------------------------------------------------------------------
@@ -222,8 +286,6 @@ class BinanceRealtimeHub:
         self._tasks = [
             asyncio.create_task(self._book_ticker_loop(), name="hub_book_ticker"),
             asyncio.create_task(self._user_data_loop(), name="hub_user_data"),
-            asyncio.create_task(self._basis_stream_loop("fut", self.basis_fut_url), name="hub_basis_fut"),
-            asyncio.create_task(self._basis_stream_loop("spot", self.basis_spot_url), name="hub_basis_spot"),
             asyncio.create_task(self._basis_sampler_loop(), name="hub_basis_sampler"),
         ]
         try:
@@ -248,7 +310,11 @@ class BinanceRealtimeHub:
             started = time.monotonic()
             try:
                 async with websockets.connect(
-                    self.book_ticker_url, ping_interval=20, ping_timeout=10, max_queue=4096
+                    self.book_ticker_url,
+                    compression=None,
+                    ping_interval=20,
+                    ping_timeout=10,
+                    max_queue=2048,
                 ) as ws:
                     backoff = 1.0
                     while not self._stop_event.is_set():
@@ -261,7 +327,7 @@ class BinanceRealtimeHub:
             except asyncio.CancelledError:
                 break
             except Exception as exc:
-                self._logger.debug(f"[RealtimeHub] !bookTicker reconnect ({backoff:.1f}s): {exc}")
+                self._logger.debug(f"[RealtimeHub] bookTicker reconnect ({backoff:.1f}s): {exc}")
                 await asyncio.sleep(backoff)
                 backoff = min(30.0, backoff * 2.0)
 
@@ -309,7 +375,11 @@ class BinanceRealtimeHub:
             last_keepalive = started
             try:
                 async with websockets.connect(
-                    self.user_stream_url(lk), ping_interval=20, ping_timeout=10, max_queue=1024
+                    self.user_stream_url(lk),
+                    compression=None,
+                    ping_interval=20,
+                    ping_timeout=10,
+                    max_queue=1024,
                 ) as ws:
                     self._user_stream_connected = True
                     backoff = 2.0
@@ -338,34 +408,14 @@ class BinanceRealtimeHub:
             finally:
                 self._user_stream_connected = False
 
-    async def _basis_stream_loop(self, source: str, url: str) -> None:
-        if not self._basis_symbols:
-            return
-        backoff = 2.0
-        while not self._stop_event.is_set():
-            started = time.monotonic()
-            try:
-                async with websockets.connect(url, ping_interval=20, ping_timeout=10, max_queue=4096) as ws:
-                    backoff = 2.0
-                    while not self._stop_event.is_set():
-                        if (time.monotonic() - started) >= 23 * 3600:
-                            break
-                        raw = await asyncio.wait_for(ws.recv(), timeout=30.0)
-                        msg = orjson.loads(raw)
-                        data = msg.get("data") if isinstance(msg, dict) else None
-                        if isinstance(data, dict):
-                            self.ingest_basis_tick(source, data)
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                self._logger.debug(f"[RealtimeHub] basis-{source} reconnect ({backoff:.1f}s): {exc}")
-                await asyncio.sleep(backoff)
-                backoff = min(30.0, backoff * 2.0)
-
     async def _basis_sampler_loop(self) -> None:
         while not self._stop_event.is_set():
+            try:
+                await self._poll_basis_rest_once()
+            except Exception as exc:
+                self._logger.debug(f"[RealtimeHub] 1m basis REST poll skipped: {exc}")
             try:
                 await asyncio.wait_for(self._stop_event.wait(), timeout=60.0)
                 break
             except asyncio.TimeoutError:
-                self.sample_basis_minute()
+                continue

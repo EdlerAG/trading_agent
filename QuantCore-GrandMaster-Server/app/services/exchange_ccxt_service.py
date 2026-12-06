@@ -62,6 +62,7 @@ class ExchangeCcxtService(IExchangeGateway):
             adapter._ws_bbo_getter = hub.get_bbo
             adapter._order_waiter = hub.wait_order_update
             adapter._basis_z_getter = hub.get_basis_z_60m
+            adapter._user_stream_checker = lambda: bool(hub._user_stream_connected)
 
     @property
     def active_chase_symbols(self) -> set[str]:
@@ -995,8 +996,8 @@ class ExchangeCcxtService(IExchangeGateway):
                     fapi_pub = str(urls_api.get("fapiPublic") or "").rstrip("/")
                     if fapi_pub and 1 <= missing_bars <= 100:
                         try:
-                            from app.core.http_client import SharedHttpClient
-                            client = SharedHttpClient.get()
+                            from app.core.http_client import http_pool
+                            client = http_pool.get()
                             base_pub = fapi_pub if fapi_pub.endswith("/fapi/v1") else f"{fapi_pub}/fapi/v1"
                             resp = await client.get(
                                 f"{base_pub}/klines",

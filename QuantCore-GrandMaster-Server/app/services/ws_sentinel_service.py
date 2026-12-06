@@ -135,6 +135,7 @@ class WebSocketSentinelService(IService):
                 self._logger.info(f"🔌 [WSSentinel] Підключення до Binance Futures ({ws_target})...")
                 async with websockets.connect(
                     ws_target,
+                    compression=None,
                     ping_interval=20,
                     ping_timeout=15,
                     close_timeout=5,

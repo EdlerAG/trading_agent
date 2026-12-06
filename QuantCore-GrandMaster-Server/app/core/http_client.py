@@ -13,8 +13,8 @@ class SharedHttpClient:
     def get(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             limits = httpx.Limits(
-                max_connections=8,
-                max_keepalive_connections=3,
+                max_connections=24,
+                max_keepalive_connections=12,
                 keepalive_expiry=45.0,
             )
             headers = {
