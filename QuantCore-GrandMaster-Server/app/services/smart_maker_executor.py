@@ -47,6 +47,7 @@ class SmartMakerConfig:
     basis_guard_mode: str = "OBSERVE"
     basis_z_threshold: float = 1.5
     basis_delay_sec: float = 60.0
+    taker_fallback_max_slip_bps: float = 20.0
     vip0_maker_fee_bps: float = 2.0
     vip0_taker_fee_bps: float = 5.0
 
@@ -73,6 +74,7 @@ class SmartMakerConfig:
             basis_guard_mode=str(getattr(cfg_obj, "SMART_MAKER_BASIS_GUARD_MODE", "OBSERVE")).strip().upper() or "OBSERVE",
             basis_z_threshold=max(0.1, float(getattr(cfg_obj, "SMART_MAKER_BASIS_Z_THRESHOLD", 1.5))),
             basis_delay_sec=max(0.0, float(getattr(cfg_obj, "SMART_MAKER_BASIS_DELAY_SEC", 60.0))),
+            taker_fallback_max_slip_bps=max(0.0, float(getattr(cfg_obj, "SMART_MAKER_TAKER_FALLBACK_MAX_SLIP_BPS", 20.0))),
         )
 
 
@@ -159,6 +161,35 @@ class ISmartMakerExchangeAdapter(Protocol):
         reduce_only: bool,
         client_order_id: str,
     ) -> Dict[str, Any]: ...
+
+    async def place_ioc_limit(
+        self,
+        symbol: str,
+        side: str,
+        qty: float,
+        price: float,
+        reduce_only: bool,
+        client_order_id: str,
+    ) -> Dict[str, Any]:
+        from app.core.config import symbol_to_ccxt
+
+        clean = ccxt_to_symbol(symbol)
+        ccxt_sym = symbol_to_ccxt(clean)
+        params: Dict[str, Any] = {
+            "timeInForce": "IOC",
+            "newClientOrderId": client_order_id,
+        }
+        if reduce_only:
+            params["reduceOnly"] = True
+        return await asyncio.to_thread(
+            self._svc._exchange.create_order,
+            symbol=ccxt_sym,
+            type="limit",
+            side=side.lower(),
+            amount=qty,
+            price=price,
+            params=params,
+        )
 
     async def place_market_order(
         self,
@@ -739,13 +770,32 @@ class SmartMakerExecutor:
                         )
                         m_ord: Optional[Dict[str, Any]] = None
                         try:
-                            m_ord = await self._adapter.place_market_order(
-                                symbol=clean_sym,
-                                side=side,
-                                qty=rem_after_chase,
-                                reduce_only=reduce_only,
-                                client_order_id=mk_fb_cid,
-                            )
+                            ioc_fn = getattr(self._adapter, "place_ioc_limit", None)
+                            max_slip_bps = float(getattr(eff_cfg, "taker_fallback_max_slip_bps", 20.0))
+                            if use_passive_chase and (not reduce_only) and max_slip_bps > 0.0 and callable(ioc_fn):
+                                slip_mult = (1.0 + max_slip_bps / 10_000.0) if side == "buy" else (1.0 - max_slip_bps / 10_000.0)
+                                raw_ioc_px = arrival_mid * slip_mult
+                                if tick_size > 0.0:
+                                    dec = max(0, int(round(-math.log10(tick_size)))) if tick_size < 1.0 else 0
+                                    ioc_px = round(round(raw_ioc_px / tick_size) * tick_size, max(dec, 8))
+                                else:
+                                    ioc_px = raw_ioc_px
+                                m_ord = await ioc_fn(
+                                    symbol=clean_sym,
+                                    side=side,
+                                    qty=rem_after_chase,
+                                    price=ioc_px,
+                                    reduce_only=False,
+                                    client_order_id=mk_fb_cid,
+                                )
+                            else:
+                                m_ord = await self._adapter.place_market_order(
+                                    symbol=clean_sym,
+                                    side=side,
+                                    qty=rem_after_chase,
+                                    reduce_only=reduce_only,
+                                    client_order_id=mk_fb_cid,
+                                )
                         except Exception as m_err:
                             if reduce_only and _is_reduce_only_reject_2022(m_err):
                                 live_q2 = await self._adapter.fetch_live_position_qty(clean_sym)
@@ -954,6 +1004,35 @@ class CcxtSmartMakerAdapter:
         params: Dict[str, Any] = {
             "timeInForce": "GTX",
             "postOnly": True,
+            "newClientOrderId": client_order_id,
+        }
+        if reduce_only:
+            params["reduceOnly"] = True
+        return await asyncio.to_thread(
+            self._svc._exchange.create_order,
+            symbol=ccxt_sym,
+            type="limit",
+            side=side.lower(),
+            amount=qty,
+            price=price,
+            params=params,
+        )
+
+    async def place_ioc_limit(
+        self,
+        symbol: str,
+        side: str,
+        qty: float,
+        price: float,
+        reduce_only: bool,
+        client_order_id: str,
+    ) -> Dict[str, Any]:
+        from app.core.config import symbol_to_ccxt
+
+        clean = ccxt_to_symbol(symbol)
+        ccxt_sym = symbol_to_ccxt(clean)
+        params: Dict[str, Any] = {
+            "timeInForce": "IOC",
             "newClientOrderId": client_order_id,
         }
         if reduce_only:

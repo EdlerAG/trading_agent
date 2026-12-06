@@ -45,6 +45,8 @@ class MultiAssetExecutionOrchestrator(IService):
         "_last_backup_date",
         "_last_daily_report_date",
         "_last_bnb_check_date",
+        "_last_model_age_check_date",
+        "_preflight_done",
         "_last_funding_poll_ts",
         "_last_income_backfill_done",
         "_last_ntp_alert_ts",
@@ -81,6 +83,8 @@ class MultiAssetExecutionOrchestrator(IService):
         self._last_backup_date = datetime.now(timezone.utc).date()
         self._last_daily_report_date = datetime.now(timezone.utc).date()
         self._last_bnb_check_date = None
+        self._last_model_age_check_date = None
+        self._preflight_done: bool = False
         self._last_funding_poll_ts: float = 0.0
         self._last_income_backfill_done: bool = False
         self._last_ntp_alert_ts: float = 0.0
@@ -224,6 +228,35 @@ class MultiAssetExecutionOrchestrator(IService):
                     f"• Новий Stop-Loss: <b>${c.active_sl_price:,.4f}</b> (Mark Price)"
                 )
 
+    def _check_model_staleness_sync(self, model_path: Optional[str] = None) -> Optional[float]:
+        """Перевіряє вік ml_ranker_v5.joblib (trained_up_to_ts або mtime) і попереджає при >= MODEL_MAX_AGE_WARN_DAYS."""
+        mp = Path(model_path or getattr(settings, "MODEL_PATH", "") or (Path(__file__).resolve().parents[3] / "quant_v2" / "models" / "ml_ranker_v5.joblib"))
+        if not mp.is_file():
+            return None
+        ref_ts_sec: Optional[float] = None
+        try:
+            import joblib  # type: ignore
+
+            obj = joblib.load(mp)
+            if isinstance(obj, dict):
+                raw_ts = obj.get("trained_up_to_ts") or (obj.get("metadata") or {}).get("trained_up_to_ts")
+                if raw_ts is not None:
+                    if isinstance(raw_ts, (int, float)):
+                        ref_ts_sec = float(raw_ts) / 1000.0 if float(raw_ts) > 1e12 else float(raw_ts)
+                    elif isinstance(raw_ts, str):
+                        ref_ts_sec = datetime.fromisoformat(raw_ts.replace("Z", "+00:00")).timestamp()
+        except Exception:
+            pass
+        if ref_ts_sec is None:
+            ref_ts_sec = float(mp.stat().st_mtime)
+        age_days = max(0.0, (time.time() - ref_ts_sec) / 86_400.0)
+        warn_days = float(getattr(settings, "MODEL_MAX_AGE_WARN_DAYS", 28.0))
+        if age_days >= warn_days:
+            self._logger.warning(
+                f"⚠️ [Model Staleness Guard] {mp.name} вік={age_days:.1f}д >= {warn_days:.0f}д! Запустіть локальне перенавчання retrain_v2_monthly.py."
+            )
+        return age_days
+
     async def run_step(self, force_recalc: bool = False) -> None:
         t0 = time.time()
 
@@ -239,6 +272,31 @@ class MultiAssetExecutionOrchestrator(IService):
             return
 
         today = datetime.now(timezone.utc).date()
+        if not self._preflight_done:
+            self._preflight_done = True
+            fn_pf = getattr(self._exchange, "verify_account_preflight", None)
+            if callable(fn_pf) and inspect.iscoroutinefunction(fn_pf):
+                try:
+                    pf_res = await fn_pf()
+                    if isinstance(pf_res, dict) and pf_res.get("one_way_ok") is False:
+                        await self._send_alert(
+                            "🚨 <b>[Preflight CRITICAL] Hedge Mode (dualSidePosition=True)!</b>\n"
+                            "Перемкніть Binance USD-M Futures у One-Way Mode, інакше ордери ловитимуть -4061."
+                        )
+                except Exception as pf_err:
+                    self._logger.debug(f"[Preflight] Помилка виклику: {pf_err}")
+
+        if self._last_model_age_check_date is None or today > self._last_model_age_check_date:
+            self._last_model_age_check_date = today
+            age_d = self._check_model_staleness_sync()
+            warn_d = float(getattr(settings, "MODEL_MAX_AGE_WARN_DAYS", 28.0))
+            if age_d is not None and age_d >= warn_d:
+                await self._send_alert(
+                    f"⚠️ <b>[Model Staleness Guard]</b>\n"
+                    f"• Вік моделі <code>ml_ranker_v5.joblib</code>: <b>{age_d:.1f} д</b> (&gt;= {warn_d:.0f} д)\n"
+                    f"• Запустіть локальне перенавчання <code>retrain_v2_monthly.py</code>."
+                )
+
         if today > self._last_backup_date:
             self._last_backup_date = today
             b_path = self._db.cleanup_old_records_and_backup()
@@ -1525,6 +1583,9 @@ class MultiAssetExecutionOrchestrator(IService):
                             new_peak = max(float(total_equity), old_peak - abs(delta_transfer_usd))
                             self._state.peak_equity = new_peak
                             self._state.save_snapshot()
+                            fn_adj = getattr(cartridge, "adjust_peak_equity_for_withdrawal", None)
+                            if callable(fn_adj):
+                                fn_adj(abs(delta_transfer_usd), float(total_equity))
                             self._logger.info(
                                 f"💸 [Withdrawal Guard] TRANSFER=${delta_transfer_usd:+.2f} -> peak_equity ${old_peak:.2f} -> ${new_peak:.2f}"
                             )

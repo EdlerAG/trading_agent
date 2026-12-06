@@ -286,6 +286,9 @@ class Settings:
     SMART_MAKER_BASIS_GUARD_MODE: str = os.getenv("SMART_MAKER_BASIS_GUARD_MODE", "OBSERVE").strip().upper() or "OBSERVE"
     SMART_MAKER_BASIS_Z_THRESHOLD: float = float(os.getenv("SMART_MAKER_BASIS_Z_THRESHOLD", "1.5"))
     SMART_MAKER_BASIS_DELAY_SEC: float = float(os.getenv("SMART_MAKER_BASIS_DELAY_SEC", "60.0"))
+    SMART_MAKER_TAKER_FALLBACK_MAX_SLIP_BPS: float = float(os.getenv("SMART_MAKER_TAKER_FALLBACK_MAX_SLIP_BPS", "20.0"))
+    MODEL_MAX_AGE_WARN_DAYS: float = float(os.getenv("MODEL_MAX_AGE_WARN_DAYS", "28.0"))
+    MODEL_PATH: str = os.getenv("MODEL_PATH", os.path.join(os.path.dirname(BASE_DIR), "quant_v2", "models", "ml_ranker_v5.joblib"))
 
     # V58.0 Breakthrough: Intra-Candle ATR Stop-Loss & Sub-Candle MFE Harvester
     EMERGENCY_SL_ATR_MULT: float = 1.35

@@ -520,6 +520,45 @@ class ExchangeCcxtService(IExchangeGateway):
             self._logger.warning(f"⚠️ [{clean_sym}] Не вдалося зчитати деталі закритого стопа: {e}")
             return None
 
+    async def verify_account_preflight(self) -> Dict[str, Any]:
+        """Mainnet preflight: перевірка One-Way Position Mode та Multi-Assets Mode (BFUSD)."""
+        return await asyncio.to_thread(self._verify_account_preflight_sync)
+
+    def _verify_account_preflight_sync(self) -> Dict[str, Any]:
+        res: Dict[str, Any] = {"one_way_ok": True, "multi_assets_margin": None, "bfusd_balance": 0.0}
+        if self._exchange is None:
+            return res
+        try:
+            if hasattr(self._exchange, "fapiPrivateGetPositionSideDual"):
+                pos_mode = self._exchange.fapiPrivateGetPositionSideDual() or {}
+                dual_side = bool(pos_mode.get("dualSidePosition", False))
+                if dual_side:
+                    res["one_way_ok"] = False
+                    self._logger.error(
+                        "🚨 [Preflight CRITICAL] Акаунт у Hedge Mode (dualSidePosition=True)! "
+                        "Увімкніть One-Way Mode на Binance Futures, інакше ордери ловитимуть -4061!"
+                    )
+                else:
+                    self._logger.info("✅ [Preflight] One-Way Position Mode підтверджено (dualSidePosition=False).")
+
+            if hasattr(self._exchange, "fapiPrivateGetMultiAssetsMargin"):
+                ma_info = self._exchange.fapiPrivateGetMultiAssetsMargin() or {}
+                ma_on = bool(ma_info.get("multiAssetsMargin", False))
+                res["multi_assets_margin"] = ma_on
+                self._logger.info(f"ℹ️ [Preflight] Multi-Assets Mode: {ma_on}")
+
+                if not ma_on and hasattr(self._exchange, "fetch_balance"):
+                    bal = self._exchange.fetch_balance() or {}
+                    bfusd_val = float((bal.get("total") or {}).get("BFUSD") or 0.0)
+                    res["bfusd_balance"] = bfusd_val
+                    if bfusd_val > 0.0:
+                        self._logger.warning(
+                            f"⚠️ [Preflight] Знайдено баланс BFUSD (${bfusd_val:.2f}), але Multi-Assets Mode вимкнено!"
+                        )
+        except Exception as exc:
+            self._logger.debug(f"[Preflight] Помилка перевірки акаунта: {exc}")
+        return res
+
     async def fetch_account_income_ledger(self, since_ms: int) -> List[Dict[str, Any]]:
         """Зчитує канонічні записи REALIZED_PNL, COMMISSION та FUNDING_FEE з Binance USD-M за унікальним tranId."""
         return await asyncio.to_thread(self._fetch_account_income_ledger_sync, since_ms)
