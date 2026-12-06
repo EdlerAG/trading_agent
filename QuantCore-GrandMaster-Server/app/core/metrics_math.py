@@ -161,9 +161,10 @@ def compute_equity_bridge_dict(
     net_funding_usd: float,
     total_fees_usd: float,
     drift_warn_usd: float = 0.05,
+    net_transfers_usd: float = 0.0,
 ) -> Dict[str, Any]:
     """Перевіряє фундаментальну бухгалтерську тотожність рахунку:
-    expected_equity = start_equity + realized_pnl_gross + delta_unrealized_pnl + net_funding_usd - total_fees_usd.
+    expected_equity = start_equity + realized_pnl_gross + delta_unrealized_pnl + net_funding_usd - total_fees_usd + net_transfers_usd.
     """
     exp_eq = (
         float(start_equity)
@@ -171,6 +172,7 @@ def compute_equity_bridge_dict(
         + float(delta_unrealized_pnl)
         + float(net_funding_usd)
         - abs(float(total_fees_usd))
+        + float(net_transfers_usd)
     )
     diff = float(actual_equity) - exp_eq
     return {
@@ -179,6 +181,7 @@ def compute_equity_bridge_dict(
         "unrealized_pnl_delta_usd": round(float(delta_unrealized_pnl), 4),
         "net_funding_usd": round(float(net_funding_usd), 4),
         "total_fees_usd": round(abs(float(total_fees_usd)), 4),
+        "net_transfers_usd": round(float(net_transfers_usd), 4),
         "expected_equity": round(exp_eq, 4),
         "actual_equity": round(float(actual_equity), 4),
         "accounting_diff_usd": round(diff, 4),

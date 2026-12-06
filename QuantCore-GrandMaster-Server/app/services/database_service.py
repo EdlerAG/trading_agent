@@ -985,6 +985,7 @@ class DatabaseService(IService):
                     realized_gross = inc_map.get("REALIZED_PNL", (0.0, 0))[0]
                     net_funding = inc_map.get("FUNDING_FEE", (0.0, 0))[0]
                     fees_abs = abs(inc_map.get("COMMISSION", (0.0, 0))[0])
+                    net_transfers = inc_map.get("TRANSFER", (0.0, 0))[0]
                     source = "exchange_income_ledger"
                 else:
                     tr_r = conn.execute(
@@ -999,6 +1000,7 @@ class DatabaseService(IService):
                     realized_gross = float(tr_r["rp"] or 0.0) if tr_r else 0.0
                     fees_abs = abs(float(tr_r["fe"] or 0.0)) if tr_r else 0.0
                     net_funding = float(fn_r["fn"] or 0.0) if fn_r else 0.0
+                    net_transfers = 0.0
                     source = "trades_and_funding_fallback"
 
                 # На віртуальному демо-ліміті ($500) корекція старт-якоря враховує точний старт d0:
@@ -1018,6 +1020,7 @@ class DatabaseService(IService):
                     delta_unrealized_pnl=delta_upnl,
                     net_funding_usd=net_funding,
                     total_fees_usd=fees_abs,
+                    net_transfers_usd=net_transfers,
                 )
                 bridge["source"] = source
                 bridge["anchor_timestamp"] = rec0

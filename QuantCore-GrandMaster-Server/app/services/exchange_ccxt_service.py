@@ -33,7 +33,7 @@ class ExchangeCcxtService(IExchangeGateway):
     __slots__ = (
         "_logger", "_db", "_exchange", "_candles_cache",
         "_funding_hist_cache", "_oi_cache", "_depth_cache", "_last_order_diag",
-        "_active_chase_symbols", "_smart_maker",
+        "_active_chase_symbols", "_smart_maker", "last_bnb_balance",
     )
 
     def __init__(self, logger: logging.Logger, db_service: DatabaseService) -> None:
@@ -43,6 +43,10 @@ class ExchangeCcxtService(IExchangeGateway):
         self._candles_cache: Dict[str, pd.DataFrame] = {}
         self._funding_hist_cache: Dict[str, Tuple[float, pd.DataFrame]] = {}
         self._oi_cache: Dict[str, Tuple[float, float]] = {}
+        self._depth_cache: Dict[str, Tuple[float, float]] = {}
+        self._last_order_diag: Dict[str, Dict[str, Any]] = {}
+        self._active_chase_symbols: set[str] = set()
+        self.last_bnb_balance: float = 0.0
         self._depth_cache: Dict[str, Tuple[float, float]] = {}
         self._last_order_diag: Dict[str, Dict[str, Any]] = {}
         self._active_chase_symbols: set[str] = set()
@@ -524,7 +528,7 @@ class ExchangeCcxtService(IExchangeGateway):
         if self._exchange is None or not hasattr(self._exchange, "fapiPrivateGetIncome") or hasattr(self._exchange, "_mock_name"):
             return []
         out: List[Dict[str, Any]] = []
-        for itype in ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE"):
+        for itype in ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE", "TRANSFER"):
             cur_since = int(since_ms) if since_ms > 0 else 0
             for _page in range(5):
                 try:
@@ -593,7 +597,22 @@ class ExchangeCcxtService(IExchangeGateway):
         try:
             bal = self._exchange.fetch_balance()
             info_bal = (bal.get("info") or {}) if isinstance(bal, dict) else {}
+
+            # Кешуємо BNB-баланс для 24h Fee Discount Guard (0 зайвих REST-запитів)
+            bnb_qty = 0.0
+            if isinstance(info_bal.get("assets"), list):
+                for a_item in info_bal["assets"]:
+                    if isinstance(a_item, dict) and str(a_item.get("asset") or "").upper() == "BNB":
+                        bnb_qty = float(a_item.get("walletBalance") or a_item.get("marginBalance") or 0.0)
+                        break
+            if bnb_qty <= 0.0 and isinstance(bal, dict):
+                bnb_qty = float((bal.get("total") or {}).get("BNB") or (bal.get("free") or {}).get("BNB") or 0.0)
+            self.last_bnb_balance = bnb_qty
+
             raw_wb = info_bal.get("totalWalletBalance")
+            raw_acc_upnl = info_bal.get("totalUnrealizedProfit")
+            if raw_wb is None and info_bal.get("totalMarginBalance") is not None and raw_acc_upnl is not None:
+                raw_wb = float(info_bal["totalMarginBalance"]) - float(raw_acc_upnl)
             if raw_wb is None and isinstance(info_bal.get("assets"), list):
                 for a_item in info_bal["assets"]:
                     if isinstance(a_item, dict) and str(a_item.get("asset") or "").upper() == "USDT":
@@ -636,6 +655,9 @@ class ExchangeCcxtService(IExchangeGateway):
                     unrealized_pnl=upnl,
                     notional_usdt=abs(signed_qty) * mark_p,
                 )
+
+            if total_upnl == 0.0 and raw_acc_upnl is not None:
+                total_upnl = float(raw_acc_upnl)
 
             return usdt_wallet, total_upnl, pos_map, True
         except Exception as e:
@@ -1773,7 +1795,7 @@ class ExchangeCcxtService(IExchangeGateway):
                     params={
                         "stopPrice": sl_p,
                         "closePosition": True,
-                        "workingType": "MARK_PRICE",
+                        "workingType": str(getattr(settings, "STOP_LOSS_WORKING_TYPE", "MARK_PRICE")),
                         "newClientOrderId": sl_cid,
                     },
                 )
@@ -1796,7 +1818,7 @@ class ExchangeCcxtService(IExchangeGateway):
                     params={
                         "stopPrice": sl_p,
                         "reduceOnly": True,
-                        "workingType": "MARK_PRICE",
+                        "workingType": str(getattr(settings, "STOP_LOSS_WORKING_TYPE", "MARK_PRICE")),
                         "newClientOrderId": sl_cid_fb,
                     },
                 )
@@ -1839,7 +1861,7 @@ class ExchangeCcxtService(IExchangeGateway):
                     params={
                         "stopPrice": tp_p,
                         "closePosition": True,
-                        "workingType": "MARK_PRICE",
+                        "workingType": str(getattr(settings, "STOP_LOSS_WORKING_TYPE", "MARK_PRICE")),
                     },
                 )
             except Exception:
@@ -1852,7 +1874,7 @@ class ExchangeCcxtService(IExchangeGateway):
                     params={
                         "stopPrice": tp_p,
                         "reduceOnly": True,
-                        "workingType": "MARK_PRICE",
+                        "workingType": str(getattr(settings, "STOP_LOSS_WORKING_TYPE", "MARK_PRICE")),
                     },
                 )
             return True

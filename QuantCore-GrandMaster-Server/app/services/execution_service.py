@@ -44,6 +44,7 @@ class MultiAssetExecutionOrchestrator(IService):
         "_shadow_arena",
         "_last_backup_date",
         "_last_daily_report_date",
+        "_last_bnb_check_date",
         "_last_funding_poll_ts",
         "_last_income_backfill_done",
         "_last_ntp_alert_ts",
@@ -79,6 +80,7 @@ class MultiAssetExecutionOrchestrator(IService):
         self._shadow_arena = None
         self._last_backup_date = datetime.now(timezone.utc).date()
         self._last_daily_report_date = datetime.now(timezone.utc).date()
+        self._last_bnb_check_date = None
         self._last_funding_poll_ts: float = 0.0
         self._last_income_backfill_done: bool = False
         self._last_ntp_alert_ts: float = 0.0
@@ -347,6 +349,26 @@ class MultiAssetExecutionOrchestrator(IService):
 
         coin_prices: Dict[str, float] = {}
         coin_upnl: Dict[str, float] = {}
+
+        # 2b. BNB Fee Discount Guard (раз на 24h о 00:00 UTC на Mainnet, без зайвих REST-запитів)
+        if (not settings.USE_DEMO_TRADING) and (self._last_bnb_check_date is None or today > self._last_bnb_check_date):
+            self._last_bnb_check_date = today
+            raw_bnb = getattr(self._exchange, "last_bnb_balance", None)
+            if isinstance(raw_bnb, (int, float)):
+                bnb_qty = float(raw_bnb)
+                bnb_px = float(candles_map["BNBUSDT"]["close"].iloc[-1]) if "BNBUSDT" in candles_map else 0.0
+                bnb_usd = bnb_qty * bnb_px if bnb_px > 0.0 else (0.0 if bnb_qty <= 0.0 else float("inf"))
+                min_bnb_usd = float(getattr(settings, "MIN_BNB_FEE_RESERVE_USD", 10.0))
+                if bnb_usd < min_bnb_usd:
+                    self._logger.warning(
+                        f"⚠️ [BNB Fee Guard] Низький баланс BNB на ф'ючерсному акаунті: "
+                        f"{bnb_qty:.4f} BNB (~${bnb_usd:.2f} < ${min_bnb_usd:.2f}). Поповніть BNB, щоб не втратити -10% знижку на комісію!"
+                    )
+                    await self._send_alert(
+                        f"⚠️ <b>[BNB Fee Discount Guard]</b>\n"
+                        f"• Баланс BNB: <code>{bnb_qty:.4f} BNB</code> (~<code>${bnb_usd:.2f}</code> &lt; <code>${min_bnb_usd:.2f}</code>)\n"
+                        f"• Поповніть BNB на USD-M Futures, щоб зберегти -10% знижку на комісію."
+                    )
 
         for sym in active_syms:
             df_s = candles_map.get(sym)

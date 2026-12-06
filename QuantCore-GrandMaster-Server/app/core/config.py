@@ -281,6 +281,8 @@ class Settings:
     POSITION_DRIFT_ALERT_PCT: float = float(os.getenv("POSITION_DRIFT_ALERT_PCT", "0.01"))
     EXTERNAL_HEARTBEAT_URL: str = os.getenv("EXTERNAL_HEARTBEAT_URL", "").strip()
     STRICT_STARTUP_PREFLIGHT: bool = os.getenv("STRICT_STARTUP_PREFLIGHT", "true").lower() == "true"
+    MIN_BNB_FEE_RESERVE_USD: float = float(os.getenv("MIN_BNB_FEE_RESERVE_USD", "10.0"))
+    STOP_LOSS_WORKING_TYPE: str = os.getenv("STOP_LOSS_WORKING_TYPE", "MARK_PRICE").strip().upper() or "MARK_PRICE"
 
     # V58.0 Breakthrough: Intra-Candle ATR Stop-Loss & Sub-Candle MFE Harvester
     EMERGENCY_SL_ATR_MULT: float = 1.35
