@@ -431,6 +431,7 @@ class MultiAssetExecutionOrchestrator(IService):
                             f"(<b>{drift_frac:.2%}</b> еквіті)\n"
                             f"• Виконано автоматичну синхронізацію з біржею."
                         )
+                prev_qty = float(c_st.current_pos_qty)
                 c_st.current_pos_qty = real_qty
                 if ex_p and ex_p.entry_price > 0:
                     c_st.entry_price = ex_p.entry_price
@@ -438,6 +439,29 @@ class MultiAssetExecutionOrchestrator(IService):
                     c_st.dominant_book = "ORPHAN_RECONCILED"
                 if is_new_candle:
                     c_st.bars_held += 1
+
+                # Фікс #6: при зміні знака позиції (+ <-> -) або стопі з протилежного боку негайно скидаємо старий stop_price і перевиставляємо STOP_MARKET
+                ref_px_sl = float(c_st.entry_price or cur_p or 0.0)
+                prev_sl = float(getattr(c_st, "active_sl_price", 0.0) or 0.0)
+                sign_flipped = (prev_qty * real_qty) < 0.0
+                wrong_side_sl = prev_sl > 0.0 and ref_px_sl > 0.0 and (
+                    (real_qty > 0.0 and prev_sl >= ref_px_sl) or (real_qty < 0.0 and prev_sl <= ref_px_sl)
+                )
+                if (sign_flipped or wrong_side_sl) and ref_px_sl > 0.0:
+                    c_st.active_sl_price = 0.0
+                    c_st.is_breakeven = False
+                    sl_offset = ref_px_sl * 0.04
+                    new_sl_px = (ref_px_sl - sl_offset) if real_qty > 0.0 else (ref_px_sl + sl_offset)
+                    c_st.active_sl_price = new_sl_px
+                    self._logger.warning(
+                        f"🔄 [{sym}] Position Drift Sign-Flip ({prev_qty:+.4f} -> {real_qty:+.4f}): "
+                        f"скинуто старий SL=${prev_sl:,.4f}, новий STOP_MARKET=${new_sl_px:,.4f}."
+                    )
+                    fn_sl_ex = getattr(self._exchange, "place_or_update_stop_loss_ex", None)
+                    if callable(fn_sl_ex) and inspect.iscoroutinefunction(fn_sl_ex):
+                        await fn_sl_ex(sym, real_qty, new_sl_px)
+                    elif hasattr(self._exchange, "place_or_update_stop_loss"):
+                        await self._exchange.place_or_update_stop_loss(sym, real_qty, new_sl_px)
 
         if self._risk_guard is not None and hasattr(self._risk_guard, "check_circuit_breaker"):
             cb_res = await self._risk_guard.check_circuit_breaker(total_equity)
@@ -1296,7 +1320,7 @@ class MultiAssetExecutionOrchestrator(IService):
                 self._logger.debug(f"[Pre-Spread Filter] Skipped: {sp_err}")
 
         # --- ДВОФАЗНА ПАРАЛЕЛЬНА ДИСПЕТЧЕРИЗАЦІЯ (з обмеженням конкурентності SMART_MAKER_CONCURRENCY) ---
-        phase_sem = asyncio.Semaphore(max(1, int(getattr(settings, "SMART_MAKER_CONCURRENCY", 4))))
+        phase_sem = asyncio.Semaphore(max(1, int(getattr(settings, "SMART_MAKER_CONCURRENCY", 8))))
 
         async def _execute_bounded_plan(p: Dict[str, Any]) -> Optional[str]:
             async with phase_sem:
@@ -1473,26 +1497,50 @@ class MultiAssetExecutionOrchestrator(IService):
 
             if hasattr(self._db, "compute_equity_bridge"):
                 try:
+                    bridge_equity = total_equity
+                    bridge_wallet = usdt_balance
+                    bridge_upnl = total_upnl
+                    did_rebalance_cycle = (
+                        bool(extra_tel.get("any_rebalanced", extra_tel.get("b_rebalanced", False)))
+                        or bool(phase_a_plans)
+                        or bool(phase_b_plans)
+                    )
+                    if did_rebalance_cycle and hasattr(self._exchange, "fetch_account_snapshot"):
+                        try:
+                            post_w, post_u, _, post_ok = await self._exchange.fetch_account_snapshot(active_syms)
+                            if post_ok and post_w > 0.0:
+                                bridge_wallet = float(post_w)
+                                bridge_upnl = float(post_u)
+                                if settings.USE_DEMO_TRADING and settings.VIRTUAL_EQUITY_CAP > 0.0 and self._demo_wallet_anchor > 0.0:
+                                    bridge_equity = max(
+                                        10.0,
+                                        float(settings.VIRTUAL_EQUITY_CAP) + ((bridge_wallet + bridge_upnl) - self._demo_wallet_anchor),
+                                    )
+                                else:
+                                    bridge_equity = max(10.0, bridge_wallet + bridge_upnl)
+                        except Exception as p_err:
+                            self._logger.debug(f"[V2] Помилка пост-ребалансного знімка для Equity Bridge: {p_err}")
+
                     eq_bridge = self._db.compute_equity_bridge(
-                        actual_equity=total_equity,
-                        current_wallet=usdt_balance,
-                        current_upnl=total_upnl,
+                        actual_equity=bridge_equity,
+                        current_wallet=bridge_wallet,
+                        current_upnl=bridge_upnl,
                         demo_anchor=self._demo_wallet_anchor,
                         virtual_cap=float(settings.VIRTUAL_EQUITY_CAP) if settings.USE_DEMO_TRADING else 0.0,
                     )
                     acc_diff = float(eq_bridge.get("accounting_diff_usd", 0.0) or 0.0)
                     tol_usd = float(getattr(settings, "ACCOUNTING_DRIFT_TOL_USD", 0.05))
                     drift_alert_usd = float(getattr(settings, "ACCOUNTING_DRIFT_ALERT_USD", 0.50))
-                    exp_eq = float(eq_bridge.get("expected_equity", total_equity))
+                    exp_eq = float(eq_bridge.get("expected_equity", bridge_equity))
                     if abs(acc_diff) > tol_usd:
                         self._logger.warning(
-                            f"⚠️ [ACCOUNTING_DRIFT] actual=${total_equity:.4f} vs expected=${exp_eq:.4f} "
+                            f"⚠️ [ACCOUNTING_DRIFT] actual=${bridge_equity:.4f} vs expected=${exp_eq:.4f} "
                             f"(diff=${acc_diff:+.4f} > ${tol_usd:.2f})"
                         )
                     if abs(acc_diff) > drift_alert_usd:
                         await self._send_alert(
                             f"⚠️ <b>[ACCOUNTING_DRIFT Alert]</b>\n"
-                            f"• Actual Equity: <code>${total_equity:.4f}</code> vs Expected: <code>${exp_eq:.4f}</code>\n"
+                            f"• Actual Equity: <code>${bridge_equity:.4f}</code> vs Expected: <code>${exp_eq:.4f}</code>\n"
                             f"• Розбіжність: <b><code>${acc_diff:+.4f}</code></b> (&gt; ${drift_alert_usd:.2f})"
                         )
                 except Exception as ebe:

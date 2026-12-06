@@ -129,9 +129,8 @@ class WebSocketSentinelService(IService):
         self._running = True
         retry_delay = 1.0
 
-        use_demo_ws = bool(settings.USE_DEMO_TRADING)
         while self._running:
-            ws_target = self.BINANCE_DEMO_WS_URL if use_demo_ws else self.BINANCE_WS_URL
+            ws_target = self.BINANCE_DEMO_WS_URL if bool(settings.USE_DEMO_TRADING) else self.BINANCE_WS_URL
             try:
                 self._logger.info(f"🔌 [WSSentinel] Підключення до Binance Futures ({ws_target})...")
                 async with websockets.connect(
@@ -167,8 +166,6 @@ class WebSocketSentinelService(IService):
                 break
             except Exception as e:
                 if self._running:
-                    if use_demo_ws:
-                        use_demo_ws = False  # Автоматичний фолбек на стабільний основний WS при недоступності Demo WS
                     self._logger.warning(
                         f"⚠️ [WSSentinel] Розрив зв'язку: {type(e).__name__}: {e!r}. Перепідключення через {retry_delay:.0f}с..."
                     )

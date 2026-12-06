@@ -32,14 +32,14 @@ class SmartMakerConfig:
 
     enabled: bool = False
     max_attempts: int = 3
-    poll_sec: float = 12.0
-    poll_interval_sec: float = 2.0
-    reprice_bps: float = 3.0
+    poll_sec: float = 5.0
+    poll_interval_sec: float = 1.0
+    reprice_bps: float = 6.0
     max_drift_bps: float = 25.0
     min_notional_usd: float = 15.0
-    concurrency: int = 4
-    post_only_backoff_sec: float = 0.35
-    max_order_budget_sec: float = 40.0
+    concurrency: int = 8
+    post_only_backoff_sec: float = 0.15
+    max_order_budget_sec: float = 18.0
     vip0_maker_fee_bps: float = 2.0
     vip0_taker_fee_bps: float = 5.0
 
@@ -50,18 +50,19 @@ class SmartMakerConfig:
             or getattr(cfg_obj, "ENABLE_SMART_MAKER_CHASE", False)
         )
         max_att = max(1, int(getattr(cfg_obj, "SMART_MAKER_MAX_ATTEMPTS", 3)))
-        poll_s = max(0.2, float(getattr(cfg_obj, "SMART_MAKER_POLL_SEC", 12.0)))
-        poll_int = min(2.0, max(0.2, poll_s / 6.0))
+        poll_s = max(0.2, float(getattr(cfg_obj, "SMART_MAKER_POLL_SEC", 5.0)))
+        poll_int = min(1.0, max(0.2, poll_s / 5.0))
         return cls(
             enabled=enabled,
             max_attempts=max_att,
             poll_sec=poll_s,
             poll_interval_sec=poll_int,
-            reprice_bps=max(0.1, float(getattr(cfg_obj, "SMART_MAKER_REPRICE_BPS", 3.0))),
+            reprice_bps=max(0.1, float(getattr(cfg_obj, "SMART_MAKER_REPRICE_BPS", 6.0))),
             max_drift_bps=max(1.0, float(getattr(cfg_obj, "SMART_MAKER_MAX_DRIFT_BPS", 25.0))),
             min_notional_usd=max(0.0, float(getattr(cfg_obj, "SMART_MAKER_MIN_NOTIONAL_USD", 15.0))),
-            concurrency=max(1, int(getattr(cfg_obj, "SMART_MAKER_CONCURRENCY", 4))),
-            max_order_budget_sec=40.0,
+            concurrency=max(1, int(getattr(cfg_obj, "SMART_MAKER_CONCURRENCY", 8))),
+            post_only_backoff_sec=max(0.05, float(getattr(cfg_obj, "SMART_MAKER_POST_ONLY_BACKOFF_SEC", 0.15))),
+            max_order_budget_sec=max(1.0, float(getattr(cfg_obj, "SMART_MAKER_MAX_ORDER_BUDGET_SEC", 18.0))),
         )
 
 
@@ -501,6 +502,10 @@ class SmartMakerExecutor:
                             break
 
                     raw_passive = (cur_bbo.bid if side == "buy" else cur_bbo.ask) or cur_mid
+                    if cur_bbo.bid > 0 and cur_bbo.ask > 0 and tick_size > 0:
+                        spread_ticks = int(round((cur_bbo.ask - cur_bbo.bid) / float(tick_size)))
+                        if cur_bbo.spread_bps > 15.0 and spread_ticks >= 4:
+                            raw_passive = (cur_bbo.bid + float(tick_size)) if side == "buy" else (cur_bbo.ask - float(tick_size))
                     limit_px = round_passive_price(raw_passive, side, tick_size)
                     if cur_bbo.bid > 0 and cur_bbo.ask > 0 and tick_size > 0:
                         if side == "buy" and limit_px >= cur_bbo.ask:
@@ -635,8 +640,10 @@ class SmartMakerExecutor:
                             await _cancel_and_harvest_limit(oid)
                             break
 
+                        effective_reprice_bps = max(float(eff_cfg.reprice_bps), 0.5 * float(poll_bbo.spread_bps))
+                        reprice_threshold_now = max(float(tick_size), float(arrival_mid) * effective_reprice_bps / 10_000.0)
                         passive_now = poll_bbo.bid if side == "buy" else poll_bbo.ask
-                        if passive_now > 0.0 and abs(passive_now - limit_px) >= reprice_threshold:
+                        if passive_now > 0.0 and abs(passive_now - limit_px) >= reprice_threshold_now:
                             tel.fallback_reason = "reprice_l1_shift"
                             await _cancel_and_harvest_limit(oid)
                             break

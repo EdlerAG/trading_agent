@@ -266,12 +266,14 @@ class Settings:
     ENABLE_SMART_MAKER_CHASE: bool = SMART_MAKER_CHASE_ENABLED
     SMART_MAKER_MAX_ATTEMPTS: int = int(os.getenv("SMART_MAKER_MAX_ATTEMPTS", os.getenv("SMART_MAKER_MAX_RETRIES", "3")))
     SMART_MAKER_MAX_RETRIES: int = SMART_MAKER_MAX_ATTEMPTS
-    SMART_MAKER_POLL_SEC: float = float(os.getenv("SMART_MAKER_POLL_SEC", "12.0"))
+    SMART_MAKER_POLL_SEC: float = float(os.getenv("SMART_MAKER_POLL_SEC", "5.0"))
+    SMART_MAKER_MAX_ORDER_BUDGET_SEC: float = float(os.getenv("SMART_MAKER_MAX_ORDER_BUDGET_SEC", "18.0"))
+    SMART_MAKER_POST_ONLY_BACKOFF_SEC: float = float(os.getenv("SMART_MAKER_POST_ONLY_BACKOFF_SEC", "0.15"))
     SMART_MAKER_REQUOTE_SEC: float = float(os.getenv("SMART_MAKER_REQUOTE_SEC", "2.5"))
-    SMART_MAKER_REPRICE_BPS: float = float(os.getenv("SMART_MAKER_REPRICE_BPS", "3.0"))
+    SMART_MAKER_REPRICE_BPS: float = float(os.getenv("SMART_MAKER_REPRICE_BPS", "6.0"))
     SMART_MAKER_MAX_DRIFT_BPS: float = float(os.getenv("SMART_MAKER_MAX_DRIFT_BPS", "25.0"))
     SMART_MAKER_MIN_NOTIONAL_USD: float = float(os.getenv("SMART_MAKER_MIN_NOTIONAL_USD", "15.0"))
-    SMART_MAKER_CONCURRENCY: int = max(1, int(os.getenv("SMART_MAKER_CONCURRENCY", "4")))
+    SMART_MAKER_CONCURRENCY: int = max(1, int(os.getenv("SMART_MAKER_CONCURRENCY", "8")))
     MAX_CANDLE_STALENESS_MULT: float = float(os.getenv("MAX_CANDLE_STALENESS_MULT", "1.8"))
     NEUTRALITY_IMBALANCE_LIMIT: float = float(os.getenv("NEUTRALITY_IMBALANCE_LIMIT", "0.05"))
     MAX_NTP_CLOCK_SKEW_MS: int = int(os.getenv("MAX_NTP_CLOCK_SKEW_MS", "1000"))
