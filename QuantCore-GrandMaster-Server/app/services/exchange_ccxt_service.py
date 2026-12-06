@@ -56,6 +56,13 @@ class ExchangeCcxtService(IExchangeGateway):
             active_chase_symbols=self._active_chase_symbols,
         )
 
+    def bind_realtime_hub(self, hub: Any) -> None:
+        adapter = getattr(self._smart_maker, "_adapter", None)
+        if adapter is not None and hub is not None:
+            adapter._ws_bbo_getter = hub.get_bbo
+            adapter._order_waiter = hub.wait_order_update
+            adapter._basis_z_getter = hub.get_basis_z_60m
+
     @property
     def active_chase_symbols(self) -> set[str]:
         return self._active_chase_symbols
@@ -969,6 +976,52 @@ class ExchangeCcxtService(IExchangeGateway):
         return out
 
     async def fetch_delta_candles(self, symbol: str, limit: int = settings.CANDLES_FETCH_LIMIT) -> Optional[pd.DataFrame]:
+        if self._exchange is not None and not hasattr(self._exchange, "_mock_name"):
+            clean_sym = ccxt_to_symbol(symbol)
+            if self._is_listed_market(symbol_to_ccxt(clean_sym)):
+                cached_df = self._candles_cache.get(clean_sym)
+                interval = settings.CANDLE_TIMEFRAME
+                candle_ms = int(settings.CANDLE_INTERVAL_MINUTES) * 60 * 1000
+                if cached_df is not None and len(cached_df) >= (limit - 15):
+                    if "open_ms" in cached_df.columns:
+                        last_ms = int(cached_df["open_ms"].iloc[-1])
+                    elif "timestamp" in cached_df.columns:
+                        last_ms = int(pd.to_datetime(cached_df["timestamp"]).iloc[-1].timestamp() * 1000)
+                    else:
+                        last_ms = int(time.time() * 1000) - (len(cached_df) * candle_ms)
+                    now_ms = int(time.time() * 1000)
+                    missing_bars = int((now_ms - last_ms) // candle_ms) + 3
+                    urls_api = (getattr(self._exchange, "urls", {}) or {}).get("api") or {}
+                    fapi_pub = str(urls_api.get("fapiPublic") or "").rstrip("/")
+                    if fapi_pub and 1 <= missing_bars <= 100:
+                        try:
+                            from app.core.http_client import SharedHttpClient
+                            client = SharedHttpClient.get()
+                            base_pub = fapi_pub if fapi_pub.endswith("/fapi/v1") else f"{fapi_pub}/fapi/v1"
+                            resp = await client.get(
+                                f"{base_pub}/klines",
+                                params={"symbol": clean_sym, "interval": interval, "limit": min(120, missing_bars + 4)},
+                                timeout=10.0,
+                            )
+                            resp.raise_for_status()
+                            raw_tail = resp.json()
+                            if raw_tail:
+                                tail_df = self._klines_to_df(raw_tail)
+                                comb = pd.concat([cached_df, tail_df], ignore_index=True)
+                                comb = comb.drop_duplicates(subset=["open_ms"], keep="last").sort_values("open_ms").reset_index(drop=True)
+                                if len(comb) > limit:
+                                    comb = comb.iloc[-limit:].reset_index(drop=True)
+                                self._candles_cache[clean_sym] = comb
+                                disk_cache_path = Path(settings.MARKET_CACHE_DIR) / f"candles_{clean_sym}_{interval}.pkl"
+                                try:
+                                    tmp_p = disk_cache_path.with_suffix(".pkl.tmp")
+                                    comb.to_pickle(tmp_p)
+                                    os.replace(tmp_p, disk_cache_path)
+                                except Exception:
+                                    pass
+                                return comb
+                        except Exception:
+                            pass
         return await asyncio.to_thread(self._fetch_delta_candles_sync, symbol, limit)
 
     def _fetch_delta_candles_sync(self, symbol: str, target_limit: int) -> Optional[pd.DataFrame]:

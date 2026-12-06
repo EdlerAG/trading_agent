@@ -147,6 +147,8 @@ async def lifespan(app: FastAPI):
             tasks.append(asyncio.create_task(container.watchdog.loop(), name="risk_watchdog"))
         if hasattr(container, "ws_sentinel") and container.ws_sentinel is not None:
             tasks.append(asyncio.create_task(container.ws_sentinel.loop(), name="ws_sentinel"))
+        if hasattr(container, "realtime_hub") and container.realtime_hub is not None:
+            tasks.append(asyncio.create_task(container.realtime_hub.loop(), name="realtime_hub"))
 
         rss_now = trim_process_memory()
         logger.info(f"✅ Усі мікросервіси запущено! Поточне споживання RAM: {rss_now:.1f} MB.")
@@ -233,12 +235,17 @@ async def health_check():
         cartridge_name = getattr(container.cartridge_service, "active_name", "loaded")
         is_paused = getattr(container.state_service, "is_paused", False)
 
+    ws_hub_diag = None
+    if container is not None and getattr(container, "realtime_hub", None) is not None:
+        ws_hub_diag = container.realtime_hub.get_diagnostics()
+
     return {
         "status": "ok",
         "ram_rss_mb": rss_mb,
         "ram_limit_mb": int(os.getenv("RAM_LIMIT_MB", "420")),
         "active_cartridge": cartridge_name,
         "is_paused": is_paused,
+        "ws_hub": ws_hub_diag,
         "timestamp_utc": datetime.now(timezone.utc).isoformat()
     }
 

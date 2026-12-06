@@ -543,7 +543,8 @@ class SmartMakerExecutor:
                 # Micro-Timing Guard по spot_perp_basis_z_60m (ігнорується для 1000PEPEUSDT)
                 bg_mode = str(getattr(eff_cfg, "basis_guard_mode", "OBSERVE")).upper()
                 if bg_mode in ("OBSERVE", "ACTIVE") and clean_sym != "1000PEPEUSDT":
-                    eff_bz = basis_z_60m if basis_z_60m is not None else read_latest_v4_basis_z(clean_sym)
+                    hub_bz = self._adapter.get_basis_z_60m(clean_sym) if hasattr(self._adapter, "get_basis_z_60m") else None
+                    eff_bz = basis_z_60m if basis_z_60m is not None else (hub_bz if hub_bz is not None else read_latest_v4_basis_z(clean_sym))
                     if eff_bz is not None and math.isfinite(float(eff_bz)):
                         bz_val = float(eff_bz)
                         z_thr = float(getattr(eff_cfg, "basis_z_threshold", 1.5))
@@ -708,9 +709,15 @@ class SmartMakerExecutor:
 
                     while self._clock_fn() < attempt_deadline:
                         sleep_slice = min(float(eff_cfg.poll_interval_sec), max(0.01, attempt_deadline - self._clock_fn()))
-                        await self._sleep_fn(sleep_slice)
+                        chk_ord: Optional[Dict[str, Any]] = None
+                        if hasattr(self._adapter, "wait_order_update") and getattr(self._adapter, "_order_waiter", None) is not None:
+                            chk_ord = await self._adapter.wait_order_update(oid, sleep_slice)
+                            if chk_ord is None:
+                                chk_ord = await self._adapter.fetch_order_by_id(clean_sym, oid)
+                        else:
+                            await self._sleep_fn(sleep_slice)
+                            chk_ord = await self._adapter.fetch_order_by_id(clean_sym, oid)
 
-                        chk_ord = await self._adapter.fetch_order_by_id(clean_sym, oid)
                         f_qc, f_pxc, f_feec, st_c, _ = _extract_fill_tuple(chk_ord, limit_px)
                         if st_c in ("closed", "filled"):
                             _record_maker_fill(oid, f_qc if f_qc > 0.0 else rem_qty, f_pxc, f_feec)
@@ -935,15 +942,29 @@ class SmartMakerExecutor:
 class CcxtSmartMakerAdapter:
     """Легкий асинхронний адаптер поверх `ExchangeCcxtService` (використовує L1 `bookTicker` без `fetch_order_book`)."""
 
-    __slots__ = ("_svc", "_ws_bbo_getter")
+    __slots__ = ("_svc", "_ws_bbo_getter", "_order_waiter", "_basis_z_getter")
 
     def __init__(
         self,
         exchange_svc: Any,
         ws_bbo_getter: Optional[Callable[[str], Optional[BBOQuote]]] = None,
+        order_waiter: Optional[Callable[[str, float], Awaitable[Optional[Dict[str, Any]]]]] = None,
+        basis_z_getter: Optional[Callable[[str], Optional[float]]] = None,
     ) -> None:
         self._svc = exchange_svc
         self._ws_bbo_getter = ws_bbo_getter
+        self._order_waiter = order_waiter
+        self._basis_z_getter = basis_z_getter
+
+    async def wait_order_update(self, order_id: str, timeout_sec: float) -> Optional[Dict[str, Any]]:
+        if self._order_waiter is None:
+            return None
+        return await self._order_waiter(order_id, timeout_sec)
+
+    def get_basis_z_60m(self, symbol: str) -> Optional[float]:
+        if self._basis_z_getter is None:
+            return None
+        return self._basis_z_getter(symbol)
 
     async def fetch_bbo_quote(self, symbol: str, fallback_price: float) -> BBOQuote:
         clean = ccxt_to_symbol(symbol)

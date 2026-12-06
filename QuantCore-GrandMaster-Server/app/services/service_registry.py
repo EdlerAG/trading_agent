@@ -75,6 +75,7 @@ class ApplicationContainer:
         "orchestrator",
         "telegram_bot",
         "ws_sentinel",
+        "realtime_hub",
         "watchdog",
     )
 
@@ -138,6 +139,13 @@ class ApplicationContainer:
         else:
             self.ws_sentinel = None
 
+        from app.services.ws_market_and_user_stream import BinanceRealtimeHub
+        self.realtime_hub: Optional[Any] = BinanceRealtimeHub(
+            logger=logger,
+            exchange_service=self.exchange_service,
+        )
+        self.exchange_service.bind_realtime_hub(self.realtime_hub)
+
         self.watchdog = self.risk_guard
 
     async def init_all(self) -> None:
@@ -163,6 +171,7 @@ class ApplicationContainer:
     async def shutdown(self) -> None:
         for srv in (
             self.ws_sentinel,
+            self.realtime_hub,
             self.telegram_bot,
             self.orchestrator,
             self.shadow_arena,
