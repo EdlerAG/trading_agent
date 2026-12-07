@@ -287,6 +287,10 @@ class Settings:
     SMART_MAKER_BASIS_Z_THRESHOLD: float = float(os.getenv("SMART_MAKER_BASIS_Z_THRESHOLD", "1.5"))
     SMART_MAKER_BASIS_DELAY_SEC: float = float(os.getenv("SMART_MAKER_BASIS_DELAY_SEC", "60.0"))
     SMART_MAKER_TAKER_FALLBACK_MAX_SLIP_BPS: float = float(os.getenv("SMART_MAKER_TAKER_FALLBACK_MAX_SLIP_BPS", "20.0"))
+    SMART_MAKER_MICROPRICE_PENNY_ENABLED: bool = os.getenv("SMART_MAKER_MICROPRICE_PENNY_ENABLED", "true").lower() in ("1", "true", "yes")
+    SMART_MAKER_IMBALANCE_PENNY_THR: float = float(os.getenv("SMART_MAKER_IMBALANCE_PENNY_THR", "0.72"))
+    SMART_MAKER_ENTRY_MAX_ORDER_BUDGET_SEC: float = float(os.getenv("SMART_MAKER_ENTRY_MAX_ORDER_BUDGET_SEC", "0.0"))
+    SMART_MAKER_ENTRY_ALLOW_TAKER_FALLBACK: bool = os.getenv("SMART_MAKER_ENTRY_ALLOW_TAKER_FALLBACK", "true").lower() in ("1", "true", "yes")
     MODEL_MAX_AGE_WARN_DAYS: float = float(os.getenv("MODEL_MAX_AGE_WARN_DAYS", "28.0"))
     MODEL_PATH: str = os.getenv("MODEL_PATH", os.path.join(os.path.dirname(BASE_DIR), "quant_v2", "models", "ml_ranker_v5.joblib"))
 

@@ -131,8 +131,10 @@ class BinanceRealtimeHub:
         ask = float(data.get("a") or 0.0)
         if bid <= 0.0 or ask <= 0.0:
             return
+        bid_qty = float(data.get("B") or 0.0)
+        ask_qty = float(data.get("A") or 0.0)
         ts = float(time.time() if now_ts is None else now_ts)
-        self._bbo[sym] = BBOQuote(bid=bid, ask=ask, timestamp=ts)
+        self._bbo[sym] = BBOQuote(bid=bid, ask=ask, timestamp=ts, bid_qty=bid_qty, ask_qty=ask_qty)
 
     def _prune_order_cache(self) -> None:
         while len(self._order_updates) > MAX_ORDER_CACHE_SIZE and self._order_keys:

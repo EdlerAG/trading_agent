@@ -623,6 +623,56 @@ class TestSmartMakerExecutor(unittest.IsolatedAsyncioTestCase):
                 # Пасивне покращення ціни -3.0 bps + 2.0 bps VIP0 мейкер комісія = -1.0 bps IS!
                 self.assertAlmostEqual(agg["mean_implementation_shortfall_bps"], -1.0, places=2)
 
+    async def test_10_microprice_pennying_and_queue_priority_guard(self) -> None:
+        """10. Stoikov Micro-Price pennying (>=0.72, spread_ticks>=3) та Queue-Priority Guard."""
+        clock = FakeVirtualClock()
+        # Arrival: spread=0.03 (3 ticks), imbalance=0.90 >= 0.72 -> BUY places at 100.01 (bid+1 tick < 100.03)
+        # Poll 1: price moves TOWARD our bid (99.80 / 99.83) -> Queue-Priority Guard MUST NOT cancel for reprice!
+        q_arr = BBOQuote(100.00, 100.03, timestamp=1.0, bid_qty=900.0, ask_qty=100.0)
+        q_toward = BBOQuote(99.80, 99.83, timestamp=2.0, bid_qty=500.0, ask_qty=500.0)
+        adapter = MockSmartMakerAdapter(quotes=[q_arr, q_toward, q_toward, q_toward])
+        cfg = SmartMakerConfig(
+            enabled=True,
+            max_attempts=2,
+            poll_sec=1.0,
+            poll_interval_sec=0.5,
+            reprice_bps=5.0,
+            microprice_penny_enabled=True,
+            imbalance_penny_thr=0.72,
+            entry_allow_taker_fallback=False,
+        )
+        executor = SmartMakerExecutor(adapter, self.logger, clock_fn=clock, sleep_fn=clock.sleep)
+        res = await executor.execute_smart_maker_order("ETHUSDT", delta_qty=1.0, mark_price=100.0, reduce_only=False, cfg=cfg)
+        self.assertTrue(res.telemetry.micro_price_penny_used)
+        self.assertAlmostEqual(res.telemetry.arrival_imbalance, 0.9)
+        self.assertEqual(adapter.placed_limits[0]["price"], 100.01)
+        self.assertNotEqual(res.telemetry.fallback_reason, "reprice_l1_shift")
+
+    async def test_11_asymmetric_entry_maker_only_vs_reduce_only_taker(self) -> None:
+        """11. entry_allow_taker_fallback=False -> UNFILLED_MAKER_ONLY на вході, але MARKET на reduce_only=True."""
+        clock = FakeVirtualClock()
+        cfg = SmartMakerConfig(
+            enabled=True,
+            max_attempts=1,
+            poll_sec=1.0,
+            poll_interval_sec=0.5,
+            entry_allow_taker_fallback=False,
+        )
+        # 1) Entry -> UNFILLED_MAKER_ONLY, 0 market orders
+        ad_entry = MockSmartMakerAdapter(quotes=[BBOQuote(100.0, 100.1)])
+        ex_entry = SmartMakerExecutor(ad_entry, self.logger, clock_fn=clock, sleep_fn=clock.sleep)
+        res_entry = await ex_entry.execute_smart_maker_order("ETHUSDT", delta_qty=1.0, mark_price=100.0, reduce_only=False, cfg=cfg)
+        self.assertIsNone(res_entry.dto)
+        self.assertEqual(res_entry.telemetry.order_status, "UNFILLED_MAKER_ONLY")
+        self.assertEqual(len(ad_entry.placed_markets), 0)
+
+        # 2) Exit (reduce_only=True) -> MUST force MARKET fallback
+        ad_exit = MockSmartMakerAdapter(quotes=[BBOQuote(100.0, 100.1)])
+        ex_exit = SmartMakerExecutor(ad_exit, self.logger, clock_fn=clock, sleep_fn=clock.sleep)
+        res_exit = await ex_exit.execute_smart_maker_order("ETHUSDT", delta_qty=-1.0, mark_price=100.0, reduce_only=True, cfg=cfg)
+        self.assertIsNotNone(res_exit.dto)
+        self.assertEqual(len(ad_exit.placed_markets), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

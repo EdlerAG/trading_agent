@@ -48,6 +48,10 @@ class SmartMakerConfig:
     basis_z_threshold: float = 1.5
     basis_delay_sec: float = 60.0
     taker_fallback_max_slip_bps: float = 20.0
+    microprice_penny_enabled: bool = True
+    imbalance_penny_thr: float = 0.72
+    entry_max_order_budget_sec: float = 0.0
+    entry_allow_taker_fallback: bool = True
     vip0_maker_fee_bps: float = 2.0
     vip0_taker_fee_bps: float = 5.0
 
@@ -75,16 +79,22 @@ class SmartMakerConfig:
             basis_z_threshold=max(0.1, float(getattr(cfg_obj, "SMART_MAKER_BASIS_Z_THRESHOLD", 1.5))),
             basis_delay_sec=max(0.0, float(getattr(cfg_obj, "SMART_MAKER_BASIS_DELAY_SEC", 60.0))),
             taker_fallback_max_slip_bps=max(0.0, float(getattr(cfg_obj, "SMART_MAKER_TAKER_FALLBACK_MAX_SLIP_BPS", 20.0))),
+            microprice_penny_enabled=bool(getattr(cfg_obj, "SMART_MAKER_MICROPRICE_PENNY_ENABLED", True)),
+            imbalance_penny_thr=min(0.99, max(0.51, float(getattr(cfg_obj, "SMART_MAKER_IMBALANCE_PENNY_THR", 0.72)))),
+            entry_max_order_budget_sec=max(0.0, float(getattr(cfg_obj, "SMART_MAKER_ENTRY_MAX_ORDER_BUDGET_SEC", 0.0))),
+            entry_allow_taker_fallback=bool(getattr(cfg_obj, "SMART_MAKER_ENTRY_ALLOW_TAKER_FALLBACK", True)),
         )
 
 
 @dataclass(slots=True)
 class BBOQuote:
-    """Легкий знімок L1 стакана (`best_bid`, `best_ask`)."""
+    """Легкий знімок L1 стакана (`best_bid`, `best_ask`, `bid_qty`, `ask_qty`)."""
 
     bid: float
     ask: float
     timestamp: float = 0.0
+    bid_qty: float = 0.0
+    ask_qty: float = 0.0
 
     @property
     def mid(self) -> float:
@@ -98,6 +108,20 @@ class BBOQuote:
         if m <= 0.0 or self.ask < self.bid:
             return 0.0
         return (self.ask - self.bid) / m * 10_000.0
+
+    @property
+    def imbalance(self) -> float:
+        tot = max(0.0, float(self.bid_qty)) + max(0.0, float(self.ask_qty))
+        if tot <= 0.0:
+            return 0.5
+        return max(0.0, float(self.bid_qty)) / tot
+
+    @property
+    def micro_price(self) -> float:
+        tot = max(0.0, float(self.bid_qty)) + max(0.0, float(self.ask_qty))
+        if tot <= 0.0 or self.bid <= 0.0 or self.ask <= 0.0:
+            return self.mid
+        return (self.ask * max(0.0, float(self.bid_qty)) + self.bid * max(0.0, float(self.ask_qty))) / tot
 
 
 @dataclass(slots=True)
@@ -128,6 +152,9 @@ class SmartMakerTelemetry:
     basis_z_60m: Optional[float] = None
     basis_guard_adverse: bool = False
     basis_guard_action: str = ""
+    arrival_imbalance: float = 0.5
+    micro_price_penny_used: bool = False
+    reduce_only: bool = False
 
     def to_diag_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -423,6 +450,7 @@ class SmartMakerExecutor:
         target_qty = step_floor_qty(abs(float(delta_qty)), step_size)
 
         tel = SmartMakerTelemetry()
+        tel.reduce_only = bool(reduce_only)
         if target_qty < min_qty:
             tel.arrival_mid = float(mark_price)
             tel.order_status = "REJECTED_MIN_QTY"
@@ -437,6 +465,7 @@ class SmartMakerExecutor:
         tel.arrival_ask = float(arrival_ask)
         tel.arrival_mid = float(arrival_mid)
         tel.bbo_spread_bps = round(float(arr_bbo.spread_bps), 3)
+        tel.arrival_imbalance = round(float(arr_bbo.imbalance), 4)
 
         # Перевірка максимального спреду для нових входів
         max_sp_bps = float(settings.MAX_ALLOWED_SPREAD_PCT) * 10_000.0
@@ -526,7 +555,9 @@ class SmartMakerExecutor:
 
         # Реєструємо символ в активному лоці chase
         self._active_chase_symbols.add(clean_sym)
-        order_deadline = t_start + float(eff_cfg.max_order_budget_sec)
+        entry_budget = float(getattr(eff_cfg, "entry_max_order_budget_sec", 0.0))
+        eff_budget = entry_budget if (not reduce_only and entry_budget > 0.0) else float(eff_cfg.max_order_budget_sec)
+        order_deadline = t_start + eff_budget
         reprice_threshold = max(float(tick_size), float(arrival_mid) * float(eff_cfg.reprice_bps) / 10_000.0)
 
         # Перевірка порогу номіналу для входу/добору (`SMART_MAKER_MIN_NOTIONAL_USD`) та периметру `force_market`
@@ -603,6 +634,15 @@ class SmartMakerExecutor:
                         spread_ticks = int(round((cur_bbo.ask - cur_bbo.bid) / float(tick_size)))
                         if cur_bbo.spread_bps > 15.0 and spread_ticks >= 4:
                             raw_passive = (cur_bbo.bid + float(tick_size)) if side == "buy" else (cur_bbo.ask - float(tick_size))
+                        elif getattr(eff_cfg, "microprice_penny_enabled", True) and spread_ticks >= 3:
+                            imb_thr = float(getattr(eff_cfg, "imbalance_penny_thr", 0.72))
+                            imb = float(cur_bbo.imbalance)
+                            if side == "buy" and imb >= imb_thr:
+                                raw_passive = cur_bbo.bid + float(tick_size)
+                                tel.micro_price_penny_used = True
+                            elif side == "sell" and imb <= (1.0 - imb_thr):
+                                raw_passive = cur_bbo.ask - float(tick_size)
+                                tel.micro_price_penny_used = True
                     limit_px = round_passive_price(raw_passive, side, tick_size)
                     if cur_bbo.bid > 0 and cur_bbo.ask > 0 and tick_size > 0:
                         if side == "buy" and limit_px >= cur_bbo.ask:
@@ -748,7 +788,12 @@ class SmartMakerExecutor:
                         effective_reprice_bps = max(float(eff_cfg.reprice_bps), 0.5 * float(poll_bbo.spread_bps))
                         reprice_threshold_now = max(float(tick_size), float(arrival_mid) * effective_reprice_bps / 10_000.0)
                         passive_now = poll_bbo.bid if side == "buy" else poll_bbo.ask
-                        if passive_now > 0.0 and abs(passive_now - limit_px) >= reprice_threshold_now:
+                        moved_away = (
+                            (passive_now - limit_px >= reprice_threshold_now)
+                            if side == "buy"
+                            else (limit_px - passive_now >= reprice_threshold_now)
+                        )
+                        if passive_now > 0.0 and moved_away:
                             tel.fallback_reason = "reprice_l1_shift"
                             await _cancel_and_harvest_limit(oid)
                             break
@@ -764,94 +809,100 @@ class SmartMakerExecutor:
                         break
 
             # Fallback після циклу (або прямий MARKET при force_market / малих номіналах / вимкненому Smart Maker)
+            maker_only_unfilled = False
             if terminal_2022_status is None and not dust_clean_exit:
                 rem_after_chase = step_floor_qty(max(0.0, target_qty - (cum_maker_qty + cum_taker_qty)), step_size)
                 if rem_after_chase >= min_qty:
-                    fb_bbo = await self._adapter.fetch_bbo_quote(clean_sym, fallback_price=arrival_mid)
-                    fb_px = (fb_bbo.ask if side == "buy" else fb_bbo.bid) or arrival_mid
-                    # Асиметричне правило minNotional перед MARKET fallback:
-                    # - reduceOnly=False і < ex_min_notional -> чистий вихід (0 помилок -4164!)
-                    # - reduceOnly=True і >= min_qty -> дозволяємо MARKET reduceOnly навіть якщо < ex_min_notional!
-                    if (not reduce_only) and (rem_after_chase * fb_px) < ex_min_notional:
-                        tel.fallback_reason = tel.fallback_reason or "residual_below_min_notional_entry"
+                    allow_entry_taker = bool(getattr(eff_cfg, "entry_allow_taker_fallback", True))
+                    if use_passive_chase and (not reduce_only) and (not allow_entry_taker):
+                        maker_only_unfilled = True
+                        tel.fallback_reason = tel.fallback_reason or "maker_only_entry_unfilled"
                     else:
-                        mk_fb_cid = self._adapter.build_client_order_id(
-                            clean_sym, side, rem_after_chase, reduce_only, bucket_tag=f"smfb_{self._next_nonce()}"
-                        )
-                        m_ord: Optional[Dict[str, Any]] = None
-                        try:
-                            ioc_fn = getattr(self._adapter, "place_ioc_limit", None)
-                            max_slip_bps = float(getattr(eff_cfg, "taker_fallback_max_slip_bps", 20.0))
-                            if use_passive_chase and (not reduce_only) and max_slip_bps > 0.0 and callable(ioc_fn):
-                                ioc_slip_guard_attempted = True
-                                slip_mult = (1.0 + max_slip_bps / 10_000.0) if side == "buy" else (1.0 - max_slip_bps / 10_000.0)
-                                raw_ioc_px = arrival_mid * slip_mult
-                                if tick_size > 0.0:
-                                    dec = max(0, int(round(-math.log10(tick_size)))) if tick_size < 1.0 else 0
-                                    ioc_px = round(round(raw_ioc_px / tick_size) * tick_size, max(dec, 8))
+                        fb_bbo = await self._adapter.fetch_bbo_quote(clean_sym, fallback_price=arrival_mid)
+                        fb_px = (fb_bbo.ask if side == "buy" else fb_bbo.bid) or arrival_mid
+                        # Асиметричне правило minNotional перед MARKET fallback:
+                        # - reduceOnly=False і < ex_min_notional -> чистий вихід (0 помилок -4164!)
+                        # - reduceOnly=True і >= min_qty -> дозволяємо MARKET reduceOnly навіть якщо < ex_min_notional!
+                        if (not reduce_only) and (rem_after_chase * fb_px) < ex_min_notional:
+                            tel.fallback_reason = tel.fallback_reason or "residual_below_min_notional_entry"
+                        else:
+                            mk_fb_cid = self._adapter.build_client_order_id(
+                                clean_sym, side, rem_after_chase, reduce_only, bucket_tag=f"smfb_{self._next_nonce()}"
+                            )
+                            m_ord: Optional[Dict[str, Any]] = None
+                            try:
+                                ioc_fn = getattr(self._adapter, "place_ioc_limit", None)
+                                max_slip_bps = float(getattr(eff_cfg, "taker_fallback_max_slip_bps", 20.0))
+                                if use_passive_chase and (not reduce_only) and max_slip_bps > 0.0 and callable(ioc_fn):
+                                    ioc_slip_guard_attempted = True
+                                    slip_mult = (1.0 + max_slip_bps / 10_000.0) if side == "buy" else (1.0 - max_slip_bps / 10_000.0)
+                                    raw_ioc_px = arrival_mid * slip_mult
+                                    if tick_size > 0.0:
+                                        dec = max(0, int(round(-math.log10(tick_size)))) if tick_size < 1.0 else 0
+                                        ioc_px = round(round(raw_ioc_px / tick_size) * tick_size, max(dec, 8))
+                                    else:
+                                        ioc_px = raw_ioc_px
+                                    self._logger.info(
+                                        f"🛡️ [{clean_sym}] Захисний IOC fallback: arrival_mid={arrival_mid:.6g}, fb_px={fb_px:.6g}, ioc_px={ioc_px:.6g} (max_slip={max_slip_bps:.1f}bps)"
+                                    )
+                                    m_ord = await ioc_fn(
+                                        symbol=clean_sym,
+                                        side=side,
+                                        qty=rem_after_chase,
+                                        price=ioc_px,
+                                        reduce_only=False,
+                                        client_order_id=mk_fb_cid,
+                                    )
                                 else:
-                                    ioc_px = raw_ioc_px
-                                self._logger.info(
-                                    f"🛡️ [{clean_sym}] Захисний IOC fallback: arrival_mid={arrival_mid:.6g}, fb_px={fb_px:.6g}, ioc_px={ioc_px:.6g} (max_slip={max_slip_bps:.1f}bps)"
-                                )
-                                m_ord = await ioc_fn(
-                                    symbol=clean_sym,
-                                    side=side,
-                                    qty=rem_after_chase,
-                                    price=ioc_px,
-                                    reduce_only=False,
-                                    client_order_id=mk_fb_cid,
-                                )
-                            else:
-                                m_ord = await self._adapter.place_market_order(
-                                    symbol=clean_sym,
-                                    side=side,
-                                    qty=rem_after_chase,
-                                    reduce_only=reduce_only,
-                                    client_order_id=mk_fb_cid,
-                                )
-                        except Exception as m_err:
-                            if reduce_only and _is_reduce_only_reject_2022(m_err):
-                                live_q2 = await self._adapter.fetch_live_position_qty(clean_sym)
-                                if live_q2 is None:
-                                    terminal_2022_status = "FAILED_2022_RETRY"
-                                elif abs(live_q2) < min_qty:
-                                    await self._adapter.cancel_symbol_orders_capture_sl(clean_sym)
-                                    terminal_2022_status = "ALREADY_CLOSED_2022"
-                                elif (live_q2 > 0 and side != "sell") or (live_q2 < 0 and side != "buy"):
-                                    terminal_2022_status = "FAILED_2022_SIDE_MISMATCH"
-                                else:
-                                    cap_sl2 = await self._adapter.cancel_symbol_orders_capture_sl(clean_sym)
-                                    if cap_sl2 > 0.0 and captured_sl_px <= 0.0:
-                                        captured_sl_px = cap_sl2
-                                    sl_stripped_during_chase = True
-                                    clamped_m = step_floor_qty(min(rem_after_chase, abs(live_q2)), step_size)
-                                    if clamped_m >= min_qty:
-                                        mk_r22_cid = self._adapter.build_client_order_id(
-                                            clean_sym, side, clamped_m, True, bucket_tag=f"smfb22_{self._next_nonce()}"
-                                        )
-                                        try:
-                                            m_ord = await self._adapter.place_market_order(
-                                                symbol=clean_sym,
-                                                side=side,
-                                                qty=clamped_m,
-                                                reduce_only=True,
-                                                client_order_id=mk_r22_cid,
+                                    m_ord = await self._adapter.place_market_order(
+                                        symbol=clean_sym,
+                                        side=side,
+                                        qty=rem_after_chase,
+                                        reduce_only=reduce_only,
+                                        client_order_id=mk_fb_cid,
+                                    )
+                            except Exception as m_err:
+                                if reduce_only and _is_reduce_only_reject_2022(m_err):
+                                    live_q2 = await self._adapter.fetch_live_position_qty(clean_sym)
+                                    if live_q2 is None:
+                                        terminal_2022_status = "FAILED_2022_RETRY"
+                                    elif abs(live_q2) < min_qty:
+                                        await self._adapter.cancel_symbol_orders_capture_sl(clean_sym)
+                                        terminal_2022_status = "ALREADY_CLOSED_2022"
+                                    elif (live_q2 > 0 and side != "sell") or (live_q2 < 0 and side != "buy"):
+                                        terminal_2022_status = "FAILED_2022_SIDE_MISMATCH"
+                                    else:
+                                        cap_sl2 = await self._adapter.cancel_symbol_orders_capture_sl(clean_sym)
+                                        if cap_sl2 > 0.0 and captured_sl_px <= 0.0:
+                                            captured_sl_px = cap_sl2
+                                        sl_stripped_during_chase = True
+                                        clamped_m = step_floor_qty(min(rem_after_chase, abs(live_q2)), step_size)
+                                        if clamped_m >= min_qty:
+                                            mk_r22_cid = self._adapter.build_client_order_id(
+                                                clean_sym, side, clamped_m, True, bucket_tag=f"smfb22_{self._next_nonce()}"
                                             )
-                                        except Exception as m2_err:
-                                            self._logger.error(f"🚨 [{clean_sym}] MARKET reduceOnly retry після -2022 не вдався: {m2_err}")
-                                            terminal_2022_status = "FAILED_2022_RETRY"
-                            else:
-                                self._logger.error(f"🚨 [{clean_sym}] MARKET fallback помилка: {m_err}")
-                                tel.fallback_reason = tel.fallback_reason or "market_fallback_error"
+                                            try:
+                                                m_ord = await self._adapter.place_market_order(
+                                                    symbol=clean_sym,
+                                                    side=side,
+                                                    qty=clamped_m,
+                                                    reduce_only=True,
+                                                    client_order_id=mk_r22_cid,
+                                                )
+                                            except Exception as m2_err:
+                                                self._logger.error(f"🚨 [{clean_sym}] MARKET reduceOnly retry після -2022 не вдався: {m2_err}")
+                                                terminal_2022_status = "FAILED_2022_RETRY"
+                                else:
+                                    self._logger.error(f"🚨 [{clean_sym}] MARKET fallback помилка: {m_err}")
+                                    tel.fallback_reason = tel.fallback_reason or "market_fallback_error"
 
-                        if isinstance(m_ord, dict):
-                            mq, mpx, mfee, _mst, moid = _extract_fill_tuple(m_ord, fb_px)
-                            if mq <= 0.0 and m_ord.get("filled") is None:
-                                mq = rem_after_chase
-                                mpx = mpx if mpx > 0.0 else fb_px
-                            if mq > 0.0:
-                                _record_taker_fill(moid or f"mkt_{self._next_nonce()}", mq, mpx, mfee)
+                            if isinstance(m_ord, dict):
+                                mq, mpx, mfee, _mst, moid = _extract_fill_tuple(m_ord, fb_px)
+                                if mq <= 0.0 and m_ord.get("filled") is None:
+                                    mq = rem_after_chase
+                                    mpx = mpx if mpx > 0.0 else fb_px
+                                if mq > 0.0:
+                                    _record_taker_fill(moid or f"mkt_{self._next_nonce()}", mq, mpx, mfee)
 
         except BaseException:
             aborted_by_exception = True
@@ -891,6 +942,8 @@ class SmartMakerExecutor:
             tel.exec_mode = "smart_maker" if use_passive_chase else "market_direct"
             if terminal_2022_status:
                 tel.order_status = terminal_2022_status
+            elif maker_only_unfilled:
+                tel.order_status = "UNFILLED_MAKER_ONLY"
             elif ioc_slip_guard_attempted:
                 tel.order_status = "SKIPPED_SLIP_GUARD"
                 tel.fallback_reason = tel.fallback_reason or "ioc_slip_guard_0_fill"
@@ -1009,8 +1062,10 @@ class CcxtSmartMakerAdapter:
                 if isinstance(bt, dict):
                     b = float(bt.get("bidPrice") or 0.0)
                     a = float(bt.get("askPrice") or 0.0)
+                    bq = float(bt.get("bidQty") or 0.0)
+                    aq = float(bt.get("askQty") or 0.0)
                     if b > 0.0 and a > 0.0:
-                        return BBOQuote(bid=b, ask=a, timestamp=now)
+                        return BBOQuote(bid=b, ask=a, timestamp=now, bid_qty=bq, ask_qty=aq)
             except Exception:
                 pass
 
@@ -1020,10 +1075,13 @@ class CcxtSmartMakerAdapter:
             try:
                 tk = ex.fetch_ticker(ccxt_sym)
                 if isinstance(tk, dict):
-                    b = float(tk.get("bid") or (tk.get("info") or {}).get("bidPrice") or 0.0)
-                    a = float(tk.get("ask") or (tk.get("info") or {}).get("askPrice") or 0.0)
+                    info = tk.get("info") or {}
+                    b = float(tk.get("bid") or info.get("bidPrice") or 0.0)
+                    a = float(tk.get("ask") or info.get("askPrice") or 0.0)
+                    bq = float(tk.get("bidVolume") or info.get("bidQty") or 0.0)
+                    aq = float(tk.get("askVolume") or info.get("askQty") or 0.0)
                     if b > 0.0 and a > 0.0:
-                        return BBOQuote(bid=b, ask=a, timestamp=now)
+                        return BBOQuote(bid=b, ask=a, timestamp=now, bid_qty=bq, ask_qty=aq)
             except Exception:
                 pass
 

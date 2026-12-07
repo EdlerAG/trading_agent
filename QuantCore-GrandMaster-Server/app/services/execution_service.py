@@ -766,6 +766,11 @@ class MultiAssetExecutionOrchestrator(IService):
                             latency_ms=float(diag.get("latency_ms", 0.0) or 0.0),
                             order_status=st_diag,
                             fallback_reason=str(diag.get("fallback_reason") or "rejected"),
+                            bbo_spread_bps=float(diag.get("bbo_spread_bps", diag.get("spread_bps", 0.0)) or 0.0),
+                            basis_z_60m=diag.get("basis_z_60m"),
+                            arrival_imbalance=float(diag.get("arrival_imbalance", 0.5) or 0.5),
+                            micro_price_penny_used=bool(diag.get("micro_price_penny_used", False)),
+                            reduce_only=bool(diag.get("reduce_only", False)),
                         )
                     if st_diag == "ALREADY_CLOSED_2022":
                         c_st.current_pos_qty = 0.0
@@ -875,6 +880,11 @@ class MultiAssetExecutionOrchestrator(IService):
                         latency_ms=float(getattr(ord_dto, "latency_ms", 0.0) or 0.0),
                         order_status=str(getattr(ord_dto, "order_status", "FILLED") or "FILLED"),
                         fallback_reason=str(diag_ok.get("fallback_reason") or ""),
+                        bbo_spread_bps=float(diag_ok.get("bbo_spread_bps", sp_val) or sp_val),
+                        basis_z_60m=diag_ok.get("basis_z_60m"),
+                        arrival_imbalance=float(diag_ok.get("arrival_imbalance", 0.5) or 0.5),
+                        micro_price_penny_used=bool(diag_ok.get("micro_price_penny_used", False)),
+                        reduce_only=bool(diag_ok.get("reduce_only", False)),
                     )
 
                 old_qty = c_st.current_pos_qty
