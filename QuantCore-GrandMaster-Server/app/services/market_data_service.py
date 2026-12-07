@@ -3,6 +3,7 @@ import inspect
 import logging
 import os
 import random
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import numpy as np
@@ -22,7 +23,7 @@ class MarketDataService(IService):
       із локальним кільцевим кешем у пам'яті (< 4 MB RAM на всі 58 монет).
     """
 
-    __slots__ = ("_logger", "_exchange", "_last_synced_ts", "_v3_aux_cache", "_aux_cache_path", "_aux_dirty", "_unlisted_logged")
+    __slots__ = ("_logger", "_exchange", "_last_synced_ts", "_v3_aux_cache", "_aux_cache_path", "_aux_dirty", "_unlisted_logged", "_futures_data_sem")
 
     def __init__(self, logger: logging.Logger, exchange_service: IExchangeGateway) -> None:
         self._logger = logger
@@ -32,6 +33,7 @@ class MarketDataService(IService):
         self._aux_cache_path = Path(settings.MARKET_CACHE_DIR) / "v3_aux_cache.json"
         self._aux_dirty: bool = False
         self._unlisted_logged: set[str] = set()
+        self._futures_data_sem = asyncio.Semaphore(3)
 
     def _load_disk_aux_cache_sync(self) -> None:
         if not self._aux_cache_path.exists():
@@ -182,12 +184,17 @@ class MarketDataService(IService):
                         await asyncio.sleep(0.5 * (attempt + 1))
             return []
 
+        async def _safe_futures_data(url: str, params: Dict[str, object]) -> list:
+            async with self._futures_data_sem:
+                await asyncio.sleep(random.uniform(0.05, 0.12))
+                return await _safe_json(url, params)
+
         prem_r, spot_r, oi_r, tls_r, gls_r = await asyncio.gather(
             _safe_json("https://fapi.binance.com/fapi/v1/premiumIndexKlines", {"symbol": sym_u, "interval": "1h", "limit": lim_k}),
             _safe_json("https://api.binance.com/api/v3/klines", {"symbol": spot_sym, "interval": "1h", "limit": lim_k}),
-            _safe_json("https://fapi.binance.com/futures/data/openInterestHist", {"symbol": sym_u, "period": "1h", "limit": lim_m}),
-            _safe_json("https://fapi.binance.com/futures/data/topLongShortPositionRatio", {"symbol": sym_u, "period": "1h", "limit": lim_m}),
-            _safe_json("https://fapi.binance.com/futures/data/globalLongShortAccountRatio", {"symbol": sym_u, "period": "1h", "limit": lim_m}),
+            _safe_futures_data("https://fapi.binance.com/futures/data/openInterestHist", {"symbol": sym_u, "period": "1h", "limit": lim_m}),
+            _safe_futures_data("https://fapi.binance.com/futures/data/topLongShortPositionRatio", {"symbol": sym_u, "period": "1h", "limit": lim_m}),
+            _safe_futures_data("https://fapi.binance.com/futures/data/globalLongShortAccountRatio", {"symbol": sym_u, "period": "1h", "limit": lim_m}),
         )
 
         merged: Dict[int, List[float]] = {
@@ -344,6 +351,7 @@ class MarketDataService(IService):
             eff_symbols = tuple(symbols)
 
         # Паралельне асинхронне виконання запитів до біржі: свічки + фандінг
+        t_kl0 = time.perf_counter()
         candles_task = asyncio.gather(*[_fetch_single_symbol(sym) for sym in eff_symbols])
         funding_task = _fetch_funding(eff_symbols)
         history_task = _fetch_funding_history(eff_symbols)
@@ -351,14 +359,16 @@ class MarketDataService(IService):
         candles_results, funding_map, funding_history = await asyncio.gather(
             candles_task, funding_task, history_task
         )
+        klines_ms = round((time.perf_counter() - t_kl0) * 1000.0, 1)
 
         # Підвантаження V3 допоміжних каналів тільки коли активне ядро V3 та реальний біржовий шлюз
+        t_aux0 = time.perf_counter()
         v3_aux_by_sym: Dict[str, Dict[int, Tuple[float, float, float, float, float, float]]] = {}
         is_real_gateway = getattr(self._exchange, "_exchange", None) is not None
         if settings.CARTRIDGE_ENGINE in ("v3", "v4", "v5", "v6", "qv3", "qv3_convex") and settings.ENABLE_V3_AUX_CHANNELS and is_real_gateway:
             if not self._v3_aux_cache and self._aux_cache_path.exists():
                 await asyncio.to_thread(self._load_disk_aux_cache_sync)
-            aux_sem = asyncio.Semaphore(6)
+            aux_sem = asyncio.Semaphore(4)
 
             async def _pull_aux(s: str):
                 async with aux_sem:
@@ -368,6 +378,8 @@ class MarketDataService(IService):
                 v3_aux_by_sym[s_k] = aux_d
             if self._aux_dirty:
                 await asyncio.to_thread(self._save_disk_aux_cache_sync)
+        aux_ms = round((time.perf_counter() - t_aux0) * 1000.0, 1)
+        self._logger.info(f"⏱️ [MarketData] klines_ms={klines_ms} | aux_ms={aux_ms} | syms={len(eff_symbols)}")
 
         for sym_u, df in candles_results:
             if df is not None and len(df) >= min_bars:

@@ -564,6 +564,7 @@ class SmartMakerExecutor:
                         else:
                             tel.basis_guard_action = "PASS"
 
+                ioc_slip_guard_attempted = False
                 cur_bbo = arr_bbo
                 for attempt in range(1, eff_cfg.max_attempts + 1):
                     if self._clock_fn() >= order_deadline:
@@ -782,6 +783,7 @@ class SmartMakerExecutor:
                             ioc_fn = getattr(self._adapter, "place_ioc_limit", None)
                             max_slip_bps = float(getattr(eff_cfg, "taker_fallback_max_slip_bps", 20.0))
                             if use_passive_chase and (not reduce_only) and max_slip_bps > 0.0 and callable(ioc_fn):
+                                ioc_slip_guard_attempted = True
                                 slip_mult = (1.0 + max_slip_bps / 10_000.0) if side == "buy" else (1.0 - max_slip_bps / 10_000.0)
                                 raw_ioc_px = arrival_mid * slip_mult
                                 if tick_size > 0.0:
@@ -789,6 +791,9 @@ class SmartMakerExecutor:
                                     ioc_px = round(round(raw_ioc_px / tick_size) * tick_size, max(dec, 8))
                                 else:
                                     ioc_px = raw_ioc_px
+                                self._logger.info(
+                                    f"🛡️ [{clean_sym}] Захисний IOC fallback: arrival_mid={arrival_mid:.6g}, fb_px={fb_px:.6g}, ioc_px={ioc_px:.6g} (max_slip={max_slip_bps:.1f}bps)"
+                                )
                                 m_ord = await ioc_fn(
                                     symbol=clean_sym,
                                     side=side,
@@ -884,7 +889,13 @@ class SmartMakerExecutor:
 
         if tot_filled <= 0.0:
             tel.exec_mode = "smart_maker" if use_passive_chase else "market_direct"
-            tel.order_status = terminal_2022_status or "REJECTED"
+            if terminal_2022_status:
+                tel.order_status = terminal_2022_status
+            elif ioc_slip_guard_attempted:
+                tel.order_status = "SKIPPED_SLIP_GUARD"
+                tel.fallback_reason = tel.fallback_reason or "ioc_slip_guard_0_fill"
+            else:
+                tel.order_status = "REJECTED"
             return SmartMakerResult(dto=None, telemetry=tel)
 
         avg_fill_px = (cum_maker_cost + cum_taker_cost) / tot_filled

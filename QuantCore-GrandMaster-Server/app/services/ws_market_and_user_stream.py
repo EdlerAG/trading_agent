@@ -51,7 +51,7 @@ class BinanceRealtimeHub:
         exchange_service: Optional[Any] = None,
         demo_trading: Optional[bool] = None,
         universe_symbols: Optional[Tuple[str, ...]] = None,
-        basis_symbols: Tuple[str, ...] = TIER1_BASIS_SYMBOLS,
+        basis_symbols: Optional[Tuple[str, ...]] = None,
     ) -> None:
         self._logger = logger or logging.getLogger("BinanceRealtimeHub")
         self._exchange_service = exchange_service
@@ -59,7 +59,8 @@ class BinanceRealtimeHub:
         self._universe_symbols = tuple(
             ccxt_to_symbol(s) for s in (universe_symbols if universe_symbols is not None else settings.DEFAULT_SYMBOLS)
         )
-        self._basis_symbols = tuple(s.upper() for s in basis_symbols if s.upper() != "1000PEPEUSDT")
+        src_basis = basis_symbols if basis_symbols is not None else self._universe_symbols
+        self._basis_symbols = tuple(s.upper() for s in src_basis if s.upper() != "1000PEPEUSDT")
 
         self._bbo: Dict[str, BBOQuote] = {}
         self._order_updates: Dict[str, Dict[str, Any]] = {}
@@ -114,6 +115,7 @@ class BinanceRealtimeHub:
         return {
             "bbo_symbols": len(self._bbo),
             "user_stream_connected": self._user_stream_connected,
+            "basis_tracked_symbols": len(self._basis_hist),
             "basis_ready_symbols": sum(1 for d in self._basis_hist.values() if len(d) >= 20),
         }
 
