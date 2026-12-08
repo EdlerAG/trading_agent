@@ -179,6 +179,7 @@ class Settings:
     BINANCE_API_KEY: str = os.getenv("TESTNET_API_KEY", "")
     BINANCE_SECRET_KEY: str = os.getenv("TESTNET_SECRET_KEY", "")
     USE_DEMO_TRADING: bool = os.getenv("USE_DEMO_TRADING", "true").lower() == "true"
+    DEMO_GLITCH_EQUITY_OFFSET_USD: float = float(os.getenv("DEMO_GLITCH_EQUITY_OFFSET_USD", "0.0"))
     EXCHANGE_LEVERAGE: int = int(os.getenv("EXCHANGE_LEVERAGE", "10"))
 
     TELEGRAM_TOKEN: str = os.getenv("TELEGRAM_TOKEN", "")

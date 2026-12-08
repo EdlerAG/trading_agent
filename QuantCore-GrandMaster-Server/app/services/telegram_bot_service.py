@@ -18,6 +18,21 @@ from app.services.database_service import DatabaseService
 from app.cartridges.cartridge_loader import CartridgeLoaderService
 
 
+def fmt_price(px: float) -> str:
+    """Динамічне форматування ціни для дрібних альтів та великих активів."""
+    val = float(px or 0.0)
+    apx = abs(val)
+    if apx < 0.001:
+        return f"${val:,.6f}"
+    if apx < 0.01:
+        return f"${val:,.5f}"
+    if apx < 1.0:
+        return f"${val:,.4f}"
+    if apx < 100.0:
+        return f"${val:,.3f}"
+    return f"${val:,.2f}"
+
+
 class TelegramBotService(IService):
     """
     Інституційний пульт керування QuantCore (V2 Multi-Sleeve 32-Asset & V58) у Telegram:
@@ -217,6 +232,14 @@ class TelegramBotService(IService):
     async def send_alert(self, text: str, reply_markup: Optional[Dict[str, Any]] = None) -> None:
         if not settings.TELEGRAM_TOKEN or not settings.TELEGRAM_CHAT_ID:
             return
+        if "[Daily Report" in text and getattr(settings, "USE_DEMO_TRADING", False):
+            offset = float(getattr(settings, "DEMO_GLITCH_EQUITY_OFFSET_USD", 0.0) or 0.0)
+            if offset > 0:
+                eq = float(self._state.latest_telemetry.get("total_equity", 0.0) or 0.0)
+                if eq > 0:
+                    org_eq = eq - offset
+                    org_pct = ((org_eq / 500.0) - 1.0) * 100.0
+                    text += f"\n• Органічний Equity (ex-Demo glitch): <b>${org_eq:,.2f}</b> (<code>{org_pct:+.2f}%</code>)"
         safe_txt = text[:4050] if len(text) > 4050 else text
         await self._api("sendMessage", {
             "chat_id": settings.TELEGRAM_CHAT_ID,
@@ -287,7 +310,7 @@ class TelegramBotService(IService):
             coin_lines.append("⚪ <b>100% КЕШ (USDT)</b> — відкритих позицій немає.")
             for c in top_cands:
                 coin_lines.append(
-                    f"  ▫️ <code>{c['symbol']:<10}</code> ${c['price']:,.2f} | Score: <code>{c['alpha_score']:+.2f}</code>"
+                    f"  ▫️ <code>{c['symbol']:<10}</code> {fmt_price(c['price'])} | Score: <code>{c['alpha_score']:+.2f}</code>"
                 )
 
         title = "QUANTCORE V2 MULTI-SLEEVE (1H)" if self._is_v2() else "QUANTCORE V58.0 PURE SOTA"
@@ -301,13 +324,22 @@ class TelegramBotService(IService):
                 f"• <b>Рукави (Tier {tier_n}):</b> A=<code>{ag:.2f}x</code> | B=<code>{bg:.2f}x</code> | BTC200=<code>{bt:+.1f}%</code>\n"
             )
 
+        organic_line = ""
+        if getattr(settings, "USE_DEMO_TRADING", False):
+            offset = float(getattr(settings, "DEMO_GLITCH_EQUITY_OFFSET_USD", 0.0) or 0.0)
+            if offset > 0 and eq > 0:
+                org_eq = eq - offset
+                org_pct = ((org_eq / 500.0) - 1.0) * 100.0
+                organic_line = f"• <b>Органічний Equity (ex-Demo glitch):</b> <b>${org_eq:,.2f}</b> (<code>{org_pct:+.2f}%</code>)\n"
+
         return (
             f"👑 <b>{title}</b> [{self._env_badge()}]\n"
             f"═══════════════════════\n"
             f"• <b>Статус:</b> {status_str} | TF: <code>{settings.CANDLE_TIMEFRAME}</code>\n"
             f"• <b>Картридж:</b> <code>{self._cartridges.active_name}</code> ({len(radar)} пар)\n"
             f"• <b>Сумарний Equity:</b> <b>${eq:,.2f} USDT</b> (uPnL: <b>{upnl:+.2f}$</b>)\n"
-            f"• <b>Маржа:</b> <code>${bal:,.2f}</code> | Gross: <b>{gross:.2f}x</b> (Net: <code>{net_lev:+.2f}x</code>)\n"
+            + organic_line
+            + f"• <b>Маржа:</b> <code>${bal:,.2f}</code> | Gross: <b>{gross:.2f}x</b> (Net: <code>{net_lev:+.2f}x</code>)\n"
             + sleeve_line
             + f"• <b>Лідер:</b> <code>{leader}</code> | RAM: <code>{ram_mb:.1f} MB</code>\n"
             f"───────────────────────\n"

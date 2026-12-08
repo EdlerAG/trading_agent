@@ -546,6 +546,7 @@ tbody tr:hover td{background:var(--surface-2)}
           <div class="focal-label">Поточний сумарний Equity (USDT)</div>
           <div class="focal-value mono" id="kpiEquity">Завантаження...</div>
           <div class="focal-delta mono" id="kpiPnlPct">Очікування зрізу з бази...</div>
+          <div class="focal-sub mono" id="kpiOrganic" style="display:none;font-size:12px;color:var(--muted);margin-top:4px"></div>
         </div>
         <dl class="ledger-dl mono">
           <dt>Гаманець / uPnL</dt>
@@ -584,9 +585,9 @@ tbody tr:hover td{background:var(--surface-2)}
             </div>
             <div class="seg-group" role="group" aria-label="Горизонт часу">
               <button type="button" class="seg-btn" id="rng-1" onclick="loadCharts(1)">24г</button>
-              <button type="button" class="seg-btn" id="rng-7" onclick="loadCharts(7)">7д</button>
-              <button type="button" class="seg-btn active" id="rng-30" onclick="loadCharts(30)">30д</button>
-              <button type="button" class="seg-btn" id="rng-365" onclick="loadCharts(365)">365д</button>
+              <button type="button" class="seg-btn active" id="rng-7" onclick="loadCharts(7)">7д</button>
+              <button type="button" class="seg-btn" id="rng-30" onclick="loadCharts(30)">30д</button>
+              <button type="button" class="seg-btn" id="rng-365" onclick="loadCharts(365)">ALL</button>
             </div>
           </div>
         </div>
@@ -847,7 +848,7 @@ tbody tr:hover td{background:var(--surface-2)}
 
 <script>
 const MAJORS_SET = new Set(['BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT']);
-let currentChartDays = 30;
+let currentChartDays = 7;
 let chartViewMode = 'equity';
 let lastChartPayload = null;
 let isPausedState = false;
@@ -986,9 +987,21 @@ function getHeaders(){
   return {'Content-Type':'application/json'};
 }
 
+function fmtPrice(px){
+  const v = Number(px || 0);
+  const av = Math.abs(v);
+  if(av > 0 && av < 0.001) return '$' + v.toFixed(6);
+  if(av > 0 && av < 0.01) return '$' + v.toFixed(5);
+  if(av > 0 && av < 1) return '$' + v.toFixed(4);
+  return '$' + v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+}
+
 async function apiFetch(url, opts={}){
   opts.headers = Object.assign(getHeaders(), opts.headers || {});
-  const resp = await fetch(url, opts);
+  opts.cache = 'no-store';
+  const sep = url.includes('?') ? '&' : '?';
+  const freshUrl = (!opts.method || String(opts.method).toUpperCase() === 'GET') ? `${url}${sep}_t=${Date.now()}` : url;
+  const resp = await fetch(freshUrl, opts);
   if(resp.status === 401){
     document.getElementById('loginModal').classList.add('open');
     document.getElementById('loginPass').focus();
@@ -1751,9 +1764,10 @@ async function uploadCartridge(){
   }catch(e){ showToast('Помилка завантаження файлу моделі.', true); }
 }
 
-async function loadState(){
+async function loadState(days){
+  const winDays = days || currentChartDays;
   try{
-    const d = await apiFetch('/api/v1/state');
+    const d = await apiFetch('/api/v1/state?days=' + winDays);
     if(!d.ok) return;
     if(d.auth_role) applyAuthRoleUi(d.auth_role);
     const eng = d.engine || {};
@@ -1790,6 +1804,18 @@ async function loadState(){
     const totEq = Number(t.total_equity || 0);
     if(totEq > 0){
       document.getElementById('kpiEquity').textContent = `$${totEq.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+    }
+    const orgEl = document.getElementById('kpiOrganic');
+    if(orgEl){
+      const orgOff = Number(d.demo_glitch_offset_usd || 0);
+      if(d.demo_trading && orgOff > 0 && d.organic_equity_usd !== undefined){
+        const orgEq = Number(d.organic_equity_usd);
+        const orgPct = Number(d.organic_pnl_pct || 0);
+        orgEl.textContent = `Organic: $${orgEq.toFixed(2)} (${orgPct>=0?'+':''}${orgPct.toFixed(2)}% ex-Demo glitch)`;
+        orgEl.style.display = 'block';
+      } else {
+        orgEl.style.display = 'none';
+      }
     }
     if(t.wallet_balance !== undefined){
       const up = Number(t.unrealized_pnl || 0);
@@ -1908,6 +1934,7 @@ async function loadState(){
 }
 
 async function loadCharts(days){
+  const switched = Boolean(days && days !== currentChartDays);
   if(days){
     currentChartDays = days;
     [1,7,30,365].forEach(d => {
@@ -1925,9 +1952,18 @@ async function loadCharts(days){
     const k = d.kpis;
     if(k.latest_equity !== undefined){
       document.getElementById('kpiEquity').textContent = `$${Number(k.latest_equity).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}`;
-      const pnl = Number(k.total_pnl_pct || 0);
+      const orgEl = document.getElementById('kpiOrganic');
+      if(orgEl && Number(k.demo_glitch_offset_usd || 0) > 0 && k.organic_equity_usd !== undefined){
+        const orgEq = Number(k.organic_equity_usd);
+        const orgPct = Number(k.organic_pnl_pct || 0);
+        orgEl.textContent = `Organic: $${orgEq.toFixed(2)} (${orgPct>=0?'+':''}${orgPct.toFixed(2)}% ex-Demo glitch)`;
+        orgEl.style.display = 'block';
+      }
+      const pnl = Number(k.window_return_pct ?? k.total_pnl_pct ?? 0);
+      const pnlUsd = Number(k.window_pnl_usd ?? 0);
+      const wr = Number(k.window_win_rate_pct ?? k.win_rate_pct ?? 0);
       const pnlEl = document.getElementById('kpiPnlPct');
-      pnlEl.textContent = `${pnl>=0?'+':''}${pnl.toFixed(2)}% за вибране вікно (Win rate: ${Number(k.win_rate_pct||0).toFixed(0)}%)`;
+      pnlEl.textContent = `${pnl>=0?'+':''}${pnl.toFixed(2)}% (${pnlUsd>=0?'+':''}$${pnlUsd.toFixed(2)} | Win rate: ${wr.toFixed(0)}%)`;
       pnlEl.className = 'focal-delta mono ' + (pnl >= 0 ? 'pos-val' : 'neg-val');
 
       const alp = Number(k.alpha_vs_btc_pct || 0);
@@ -1938,10 +1974,22 @@ async function loadCharts(days){
       const bbh = Number(k.btc_bh_pct || 0);
       document.getElementById('kpiBtcBh').textContent = `${bbh>=0?'+':''}${bbh.toFixed(2)}%`;
       document.getElementById('kpiSharpeCalmar').textContent = `${Number(k.sharpe_ratio||0).toFixed(2)} / ${Number(k.calmar_ratio||0).toFixed(2)}`;
-      document.getElementById('kpiMdd').textContent = `${Number(k.max_drawdown_pct||0).toFixed(2)}%`;
-      document.getElementById('kpiFees').textContent = `$${Number(k.total_fees_usdt||0).toFixed(2)} / ${k.total_ops||0}`;
+      document.getElementById('kpiMdd').textContent = `${Number(k.window_max_dd_pct ?? k.max_drawdown_pct ?? 0).toFixed(2)}%`;
+      const fillsCnt = k.window_fills_count !== undefined ? k.window_fills_count : (k.total_ops || 0);
+      const feesVal = Number(k.window_fees_usd ?? k.total_fees_usdt ?? 0);
+      document.getElementById('kpiFees').textContent = `$${feesVal.toFixed(2)} / ${fillsCnt}`;
+      if(k.window_maker_share_pct !== undefined && k.window_vwap_slippage_bps !== undefined){
+        const mkP = Number(k.window_maker_share_pct || 0).toFixed(1);
+        const slpV = Number(k.window_vwap_slippage_bps || 0);
+        document.getElementById('kpiMakerSlip').textContent = `${mkP}% / ${slpV>=0?'+':''}${slpV.toFixed(2)} bps`;
+      }
     }
     renderMainChart();
+    if(switched){
+      loadState(currentChartDays);
+      loadV2Telemetry(currentChartDays);
+      loadTrades(currentChartDays);
+    }
   }catch(e){
     const ph = document.getElementById('equityPlaceholder');
     if(ph && e.message !== 'Unauthorized'){
@@ -1951,10 +1999,11 @@ async function loadCharts(days){
   }
 }
 
-async function loadV2Telemetry(){
+async function loadV2Telemetry(days){
+  const winDays = days || currentChartDays;
   const tb = document.getElementById('v2ExecBody');
   try{
-    const d = await apiFetch('/api/v1/v2/telemetry?limit=25');
+    const d = await apiFetch('/api/v1/v2/telemetry?days=' + winDays + '&limit=25');
     if(!d.ok) return;
     const rows = d.executions || [];
     if(!rows.length){
@@ -1980,11 +2029,12 @@ async function loadV2Telemetry(){
   }
 }
 
-async function loadTrades(){
+async function loadTrades(days){
+  const winDays = days || currentChartDays;
   const tb = document.getElementById('tradesBody');
   try{
     const sym = document.getElementById('tradeSymFilter').value;
-    const d = await apiFetch('/api/v1/trades?limit=35&symbol=' + encodeURIComponent(sym));
+    const d = await apiFetch('/api/v1/trades?days=' + winDays + '&limit=35&symbol=' + encodeURIComponent(sym));
     const rows = d.trades || [];
     if(!rows.length){
       tb.innerHTML = '<tr><td colspan="5" class="empty-cell">У журналі немає виконаних угод за цим фільтром.</td></tr>';
@@ -1998,7 +2048,7 @@ async function loadTrades(){
         <td>${escapeHtml(String(t.time || '').slice(5, 16))}</td>
         <td><strong>${escapeHtml(t.symbol)}</strong></td>
         <td class="${sCls}"><strong>${escapeHtml(t.side)} ${t.amount}</strong></td>
-        <td>$${Number(t.price||0).toLocaleString()}</td>
+        <td>${fmtPrice(t.price)}</td>
         <td class="${pCls}"><strong>${pnl>=0?'+':''}$${pnl.toFixed(2)}</strong></td>
       </tr>`;
     }).join('');
