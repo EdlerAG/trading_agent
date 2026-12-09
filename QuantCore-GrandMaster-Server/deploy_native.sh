@@ -55,9 +55,13 @@ if [ -f "$SCRIPT_DIR/deploy/notify_systemd_failure.sh" ]; then
     chmod +x "$SCRIPT_DIR/deploy/notify_systemd_failure.sh"
 fi
 
-# 4. Генерація systemd unit-файлу (попередня компіляція кешу Numba для швидкого старту)
-echo "⚡ Попередня компіляція 50-фічевого Numba-ядра..."
-PYTHONPATH="$SCRIPT_DIR:$PARENT_DIR" NUMBA_NUM_THREADS=2 "$VENV_DIR/bin/python" -c "import numpy as np, quant_v2.features as qf; p={'ts':np.arange(16,dtype=np.int64)*3600000,'symbols':np.array(['BTCUSDT','ETHUSDT','SOLUSDT']),'open':np.ones((16,3)),'high':np.ones((16,3))*1.01,'low':np.ones((16,3))*0.99,'close':np.ones((16,3)),'quote_volume':np.ones((16,3))*1e6,'taker_quote':np.ones((16,3))*5e5,'num_trades':np.ones((16,3))*100,'funding_last':np.zeros((16,3)),'valid':np.ones((16,3),bool)}; qf.compute_features(p); print('Numba cache ready!')"
+# 4. Генерація systemd unit-файлу (попередня компіляція кешу опційного IAlphaCartridge)
+if [ -d "$PARENT_DIR/quant_v2" ]; then
+    echo "⚡ Попередня компіляція Numba-ядра..."
+    PYTHONPATH="$SCRIPT_DIR:$PARENT_DIR" NUMBA_NUM_THREADS=2 "$VENV_DIR/bin/python" -c "import numpy as np, quant_v2.features as qf; p={'ts':np.arange(16,dtype=np.int64)*3600000,'symbols':np.array(['BTCUSDT','ETHUSDT','SOLUSDT']),'open':np.ones((16,3)),'high':np.ones((16,3))*1.01,'low':np.ones((16,3))*0.99,'close':np.ones((16,3)),'quote_volume':np.ones((16,3))*1e6,'taker_quote':np.ones((16,3))*5e5,'num_trades':np.ones((16,3))*100,'funding_last':np.zeros((16,3)),'valid':np.ones((16,3),bool)}; qf.compute_features(p); print('Numba cache ready!')"
+else
+    echo "ℹ️ Зовнішній модуль quant_v2 не знайдено — сервер працюватиме з активним IAlphaCartridge."
+fi
 
 ALERT_SERVICE_FILE="/etc/systemd/system/trading_bot_failure_alert.service"
 sudo bash -c "cat > $ALERT_SERVICE_FILE" <<EOF

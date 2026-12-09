@@ -199,6 +199,7 @@ def compute_hourly_attribution_step(
     prev_prices: Mapping[str, float],
     curr_prices: Mapping[str, float],
     prev_weights_net: Optional[Mapping[str, float]] = None,
+    pillar_weights: Optional[Dict[str, float]] = None,
 ) -> Dict[str, float]:
     """Декомпозує годинну дохідність портфеля на внесок кожного рукава (A, B, C, D) та альфа-фактора.
 
@@ -216,14 +217,15 @@ def compute_hourly_attribution_step(
         "z_spot": 0.0,
         "z_smart_oi": 0.0,
     }
-    # Ваги стовпів V6.1 з quant_v2/config.py (для пропорційної декомпозиції вкладу Sleeve B)
-    pillar_w = {
-        "z_mom": 0.22,
-        "z_carry": 0.18,
-        "z_bab": 0.20,
-        "z_flow": 0.16,
-        "z_spot": 0.10,
-        "z_smart_oi": 0.14,
+    # Нейтральний рівноваговий дефолт для пропорційної декомпозиції вкладу Sleeve B
+    default_pw = 1.0 / 6.0
+    pillar_w = pillar_weights if pillar_weights is not None else {
+        "z_mom": default_pw,
+        "z_carry": default_pw,
+        "z_bab": default_pw,
+        "z_flow": default_pw,
+        "z_spot": default_pw,
+        "z_smart_oi": default_pw,
     }
     has_net = prev_weights_net is not None and len(prev_weights_net) > 0
 

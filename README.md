@@ -23,6 +23,5 @@ trading_agent/
 ## Quick Verification
 
 ```powershell
-cd QuantCore-GrandMaster-Server
-..\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
+.\.venv\Scripts\python.exe -m pytest QuantCore-GrandMaster-Server/tests/ -v
 ```

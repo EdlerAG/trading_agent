@@ -9,7 +9,8 @@ services:
       - .env
     volumes:
       - ./storage:/srv/quantcore/storage
-      - ../quant_v2:/srv/quant_v2:ro
+      # Optional mount for external pluggable IAlphaCartridge implementation:
+      # - ../quant_v2:/srv/quant_v2:ro
     deploy:
       resources:
         limits:

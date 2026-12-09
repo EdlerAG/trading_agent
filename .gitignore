@@ -58,3 +58,8 @@ QuantCore-GrandMaster-Server/storage/cartridges/*.joblib
 server_analytics/
 QuantCore-GrandMaster-Server/data/
 quant_v4_collector/
+research_*/
+QUANT_MASTER_LOG.md
+data/
+QuantCore-GrandMaster-Server/deploy/quant_v2_retrain.service
+QuantCore-GrandMaster-Server/deploy/quant_v2_retrain.timer
