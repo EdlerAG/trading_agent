@@ -162,9 +162,13 @@ def compute_equity_bridge_dict(
     total_fees_usd: float,
     drift_warn_usd: float = 0.05,
     net_transfers_usd: float = 0.0,
+    non_trading_yield_usd: float = 0.0,
+    collateral_fx_reval_usd: float = 0.0,
 ) -> Dict[str, Any]:
     """Перевіряє фундаментальну бухгалтерську тотожність рахунку:
-    expected_equity = start_equity + realized_pnl_gross + delta_unrealized_pnl + net_funding_usd - total_fees_usd + net_transfers_usd.
+    expected_equity = start_equity + realized_pnl_gross + delta_unrealized_pnl
+                      + net_funding_usd - total_fees_usd + net_transfers_usd
+                      + non_trading_yield_usd + collateral_fx_reval_usd.
     """
     exp_eq = (
         float(start_equity)
@@ -173,6 +177,8 @@ def compute_equity_bridge_dict(
         + float(net_funding_usd)
         - abs(float(total_fees_usd))
         + float(net_transfers_usd)
+        + float(non_trading_yield_usd)
+        + float(collateral_fx_reval_usd)
     )
     diff = float(actual_equity) - exp_eq
     return {
@@ -182,6 +188,8 @@ def compute_equity_bridge_dict(
         "net_funding_usd": round(float(net_funding_usd), 4),
         "total_fees_usd": round(abs(float(total_fees_usd)), 4),
         "net_transfers_usd": round(float(net_transfers_usd), 4),
+        "non_trading_yield_usd": round(float(non_trading_yield_usd), 4),
+        "collateral_fx_reval_usd": round(float(collateral_fx_reval_usd), 4),
         "expected_equity": round(exp_eq, 4),
         "actual_equity": round(float(actual_equity), 4),
         "accounting_diff_usd": round(diff, 4),

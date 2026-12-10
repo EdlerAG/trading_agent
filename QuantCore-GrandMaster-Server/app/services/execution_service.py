@@ -1635,12 +1635,27 @@ class MultiAssetExecutionOrchestrator(IService):
                         except Exception as p_err:
                             self._logger.debug(f"[V2] Помилка пост-ребалансного знімка для Equity Bridge: {p_err}")
 
+                    bnb_fx_reval = float(getattr(self._state, "collateral_fx_reval_usd", 0.0) or 0.0)
+                    fn_bnb = getattr(self._exchange, "fetch_bnb_collateral", None)
+                    if callable(fn_bnb) and inspect.iscoroutinefunction(fn_bnb):
+                        try:
+                            bnb_bal, bnb_px = await fn_bnb()
+                            prev_bnb_px = float(getattr(self._state, "last_bnb_usdt_px", 0.0) or 0.0)
+                            if bnb_bal > 0.0 and bnb_px > 0.0:
+                                if prev_bnb_px > 0.0:
+                                    bnb_fx_reval += float(bnb_bal) * (float(bnb_px) - prev_bnb_px)
+                                    self._state.collateral_fx_reval_usd = bnb_fx_reval
+                                self._state.last_bnb_usdt_px = float(bnb_px)
+                        except Exception:
+                            pass
+
                     eq_bridge = self._db.compute_equity_bridge(
                         actual_equity=bridge_equity,
                         current_wallet=bridge_wallet,
                         current_upnl=bridge_upnl,
                         demo_anchor=self._demo_wallet_anchor,
                         virtual_cap=float(settings.VIRTUAL_EQUITY_CAP) if settings.USE_DEMO_TRADING else 0.0,
+                        collateral_fx_reval_usd=bnb_fx_reval,
                     )
                     acc_diff = float(eq_bridge.get("accounting_diff_usd", 0.0) or 0.0)
                     tol_usd = float(getattr(settings, "ACCOUNTING_DRIFT_TOL_USD", 0.05))
@@ -1969,12 +1984,60 @@ class MultiAssetExecutionOrchestrator(IService):
                     if sl_px > 0.0:
                         fn_sl_ex = getattr(self._exchange, "place_or_update_stop_loss_ex", None)
                         sl_ok = False
+                        sl_reason = ""
                         if callable(fn_sl_ex) and inspect.iscoroutinefunction(fn_sl_ex):
-                            sl_ok, _ = await fn_sl_ex(sym, live_qty, sl_px)
+                            sl_ok, sl_reason = await fn_sl_ex(sym, live_qty, sl_px)
                         elif hasattr(self._exchange, "place_or_update_stop_loss"):
                             r_sl = await self._exchange.place_or_update_stop_loss(sym, live_qty, sl_px)
                             sl_ok = bool(r_sl) if isinstance(r_sl, bool) else True
-                        if sl_ok:
+                        if not sl_ok and sl_reason == "IMMEDIATE_TRIGGER_2021":
+                            # Ціна вже пробила стоп -> скасовуємо всі/Algo ордери, чекаємо 0.3s, перечитуємо positionAmt і закриваємо reduceOnly
+                            fn_cancel = getattr(self._exchange, "cancel_symbol_orders", None)
+                            if callable(fn_cancel) and inspect.iscoroutinefunction(fn_cancel):
+                                try:
+                                    await fn_cancel(sym)
+                                except Exception:
+                                    pass
+                            await asyncio.sleep(0.3)
+                            eff_live_qty = live_qty
+                            fn_snap = getattr(self._exchange, "fetch_account_snapshot", None)
+                            if callable(fn_snap) and inspect.iscoroutinefunction(fn_snap):
+                                try:
+                                    _, _, snap_pos, snap_ok = await fn_snap([sym])
+                                    if snap_ok and isinstance(snap_pos, dict):
+                                        p_obj = snap_pos.get(sym)
+                                        eff_live_qty = float(getattr(p_obj, "contracts_qty", p_obj) or 0.0) if p_obj is not None else 0.0
+                                except Exception:
+                                    pass
+                            if abs(eff_live_qty) < min_q:
+                                c_st.current_pos_qty = 0.0
+                                c_st.active_sl_price = 0.0
+                                self._logger.info(f"✅ [NakedPositionCheck] {sym}: позицію вже закрито після -2021.")
+                            else:
+                                pos_dir = 1 if eff_live_qty > 0 else -1
+                                em_dto = await self._exchange.execute_smart_rebalance_order(
+                                    symbol=sym,
+                                    delta_qty=-eff_live_qty,
+                                    mark_price=float(getattr(c_st, "entry_price", 0.0) or sl_px),
+                                    realized_pnl_est=0.0,
+                                    note="EMERGENCY_EXIT_NAKED_2021",
+                                    reduce_only=True,
+                                )
+                                c_st.current_pos_qty = 0.0
+                                c_st.entry_price = 0.0
+                                c_st.active_sl_price = 0.0
+                                cart_obj = getattr(getattr(self, "_cartridges", None), "cartridge", None)
+                                if cart_obj is not None and hasattr(cart_obj, "register_exchange_stop_hit"):
+                                    try:
+                                        cart_obj.register_exchange_stop_hit(sym, pos_dir)
+                                    except Exception:
+                                        pass
+                                em_px = em_dto.avg_price if em_dto is not None else sl_px
+                                self._logger.error(
+                                    f"🚨 [NakedPositionCheck] {sym}: -2021 на STOP_MARKET -> аварійне закриття {eff_live_qty:+.4f} @ ${em_px:,.4f}"
+                                )
+                                alerts.append(f"• 🚨 <b>{sym}</b> (Naked -2021): аварійно закрито <code>{eff_live_qty:+.4f}</code> @ <code>${em_px:,.4f}</code>")
+                        elif sl_ok:
                             if not has_stop:
                                 self._logger.warning(
                                     f"🛡️ [NakedPositionCheck] {sym}: перевиставлено відсутній STOP_MARKET @ ${sl_px:,.4f} ({live_qty:+.4f})."

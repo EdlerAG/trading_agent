@@ -686,11 +686,18 @@ class SmartMakerExecutor:
                             if side != exp_side:
                                 terminal_2022_status = "FAILED_2022_SIDE_MISMATCH"
                                 break
-                            # Позиція відкрита, квоту блокує STOP_MARKET -> знімаємо SL, затискаємо qty і продовжуємо поточну спробу!
+                            # Позиція відкрита, квоту блокує STOP_MARKET/Algo -> знімаємо всі ордери, чекаємо 0.3s, перечитуємо positionAmt!
                             cap_sl = await self._adapter.cancel_symbol_orders_capture_sl(clean_sym)
                             if cap_sl > 0.0 and captured_sl_px <= 0.0:
                                 captured_sl_px = cap_sl
                             sl_stripped_during_chase = True
+                            await self._sleep_fn(0.3)
+                            live_q_after = await self._adapter.fetch_live_position_qty(clean_sym)
+                            if live_q_after is not None:
+                                if abs(live_q_after) < min_qty:
+                                    terminal_2022_status = "ALREADY_CLOSED_2022"
+                                    break
+                                live_q = live_q_after
                             clamped_rem = step_floor_qty(min(rem_qty, abs(live_q)), step_size)
                             target_qty = (cum_maker_qty + cum_taker_qty) + clamped_rem
                             if clamped_rem < min_qty:
@@ -876,7 +883,14 @@ class SmartMakerExecutor:
                                         if cap_sl2 > 0.0 and captured_sl_px <= 0.0:
                                             captured_sl_px = cap_sl2
                                         sl_stripped_during_chase = True
-                                        clamped_m = step_floor_qty(min(rem_after_chase, abs(live_q2)), step_size)
+                                        await self._sleep_fn(0.3)
+                                        live_q2_after = await self._adapter.fetch_live_position_qty(clean_sym)
+                                        if live_q2_after is not None and abs(live_q2_after) < min_qty:
+                                            terminal_2022_status = "ALREADY_CLOSED_2022"
+                                            clamped_m = 0.0
+                                        else:
+                                            eff_q2 = abs(live_q2_after) if live_q2_after is not None else abs(live_q2)
+                                            clamped_m = step_floor_qty(min(rem_after_chase, eff_q2), step_size)
                                         if clamped_m >= min_qty:
                                             mk_r22_cid = self._adapter.build_client_order_id(
                                                 clean_sym, side, clamped_m, True, bucket_tag=f"smfb22_{self._next_nonce()}"

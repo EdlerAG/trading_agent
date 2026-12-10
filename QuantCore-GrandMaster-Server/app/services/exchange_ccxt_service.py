@@ -571,11 +571,82 @@ class ExchangeCcxtService(IExchangeGateway):
         """Зчитує канонічні записи REALIZED_PNL, COMMISSION та FUNDING_FEE з Binance USD-M за унікальним tranId."""
         return await asyncio.to_thread(self._fetch_account_income_ledger_sync, since_ms)
 
+    def _get_asset_usd_price_sync(self, asset: str, price_cache: Dict[str, float]) -> float:
+        a = str(asset or "USDT").strip().upper()
+        if a in ("", "USDT", "USDC", "BFUSD", "FDUSD", "LDUSDT", "BUSD"):
+            return 1.0
+        if a in price_cache:
+            return price_cache[a]
+        px = 1.0
+        try:
+            if self._exchange is not None and hasattr(self._exchange, "fapiPublicGetTickerPrice"):
+                res = self._exchange.fapiPublicGetTickerPrice({"symbol": f"{a}USDT"}) or {}
+                px = float(res.get("price") or 1.0)
+            elif self._exchange is not None and hasattr(self._exchange, "fetch_ticker"):
+                t = self._exchange.fetch_ticker(f"{a}/USDT") or {}
+                px = float(t.get("last") or t.get("close") or 1.0)
+        except Exception:
+            px = 1.0
+        if px <= 0:
+            px = 1.0
+        price_cache[a] = px
+        return px
+
+    def normalize_income_row(self, row: Dict[str, Any], itype: str, price_cache: Dict[str, float]) -> Optional[Dict[str, Any]]:
+        """Нормалізує рядок /fapi/v1/income з урахуванням активу (BNB -> USD) та BFUSD-нарахувань."""
+        if not isinstance(row, dict):
+            return None
+        tid = str(row.get("tranId") or "").strip()
+        tms = int(row.get("time") or 0)
+        if not tid or tms <= 0:
+            return None
+        asset = str(row.get("asset") or "USDT").strip().upper()
+        raw_inc = float(row.get("income") or 0.0)
+        info_str = str(row.get("info") or "")
+        info_low = info_str.lower()
+        norm_type = str(itype).upper()
+        if norm_type in ("TRANSFER", "INTERNAL_TRANSFER") and (
+            "bfusd" in info_low or "reward" in info_low or (asset == "BFUSD" and raw_inc > 0 and "yield" in info_low)
+        ):
+            norm_type = "BFUSD_REWARD"
+        usd_mult = self._get_asset_usd_price_sync(asset, price_cache)
+        return {
+            "tran_id": f"{norm_type}_{tid}",
+            "ts_ms": tms,
+            "income_type": norm_type,
+            "symbol": str(row.get("symbol") or "").upper(),
+            "income_usdt": raw_inc * usd_mult,
+            "info": info_str,
+        }
+
+    def fetch_bnb_collateral_sync(self) -> Tuple[float, float]:
+        """Повертає (bnb_balance, bnb_usdt_price) для Multi-Assets MTM переоцінки."""
+        if self._exchange is None or hasattr(self._exchange, "_mock_name"):
+            return 0.0, 0.0
+        bnb_bal = 0.0
+        try:
+            if hasattr(self._exchange, "fapiPrivateV2GetBalance"):
+                rows = self._exchange.fapiPrivateV2GetBalance() or []
+                for r in rows:
+                    if str(r.get("asset") or "").upper() == "BNB":
+                        bnb_bal = float(r.get("balance") or r.get("walletBalance") or 0.0)
+                        break
+        except Exception:
+            bnb_bal = 0.0
+        if bnb_bal <= 0.0:
+            return 0.0, 0.0
+        px = self._get_asset_usd_price_sync("BNB", {})
+        return bnb_bal, px
+
+    async def fetch_bnb_collateral(self) -> Tuple[float, float]:
+        return await asyncio.to_thread(self.fetch_bnb_collateral_sync)
+
     def _fetch_account_income_ledger_sync(self, since_ms: int) -> List[Dict[str, Any]]:
         if self._exchange is None or not hasattr(self._exchange, "fapiPrivateGetIncome") or hasattr(self._exchange, "_mock_name"):
             return []
         out: List[Dict[str, Any]] = []
-        for itype in ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE", "TRANSFER"):
+        price_cache: Dict[str, float] = {}
+        for itype in ("REALIZED_PNL", "COMMISSION", "FUNDING_FEE", "TRANSFER", "INTERNAL_TRANSFER", "BFUSD_REWARD"):
             cur_since = int(since_ms) if since_ms > 0 else 0
             for _page in range(5):
                 try:
@@ -587,22 +658,12 @@ class ExchangeCcxtService(IExchangeGateway):
                         break
                     max_t = cur_since
                     for r in rows:
-                        if not isinstance(r, dict):
+                        norm = self.normalize_income_row(r, itype, price_cache)
+                        if norm is None:
                             continue
-                        tid = str(r.get("tranId") or "").strip()
-                        tms = int(r.get("time") or 0)
-                        if not tid or tms <= 0:
-                            continue
-                        if tms > max_t:
-                            max_t = tms
-                        out.append({
-                            "tran_id": f"{itype}_{tid}",
-                            "ts_ms": tms,
-                            "income_type": itype,
-                            "symbol": str(r.get("symbol") or "").upper(),
-                            "income_usdt": float(r.get("income") or 0.0),
-                            "info": str(r.get("info") or ""),
-                        })
+                        if norm["ts_ms"] > max_t:
+                            max_t = norm["ts_ms"]
+                        out.append(norm)
                     if len(rows) < 1000 or max_t <= cur_since:
                         break
                     cur_since = max_t + 1
@@ -2072,6 +2133,20 @@ class ExchangeCcxtService(IExchangeGateway):
                 ok = True
         except Exception:
             pass
+        # Обов'язкове скасування умовних/Algo ордерів (Binance Algo Order API)
+        if hasattr(self._exchange, "fapiPrivateGetOpenAlgoOrders") and not hasattr(self._exchange, "_mock_name"):
+            try:
+                algo_rows = self._exchange.fapiPrivateGetOpenAlgoOrders({"symbol": clean_sym}) or []
+                for ao in algo_rows:
+                    if isinstance(ao, dict) and captured_sl_px <= 0.0:
+                        sp_a = float(ao.get("triggerPrice") or ao.get("stopPrice") or 0.0)
+                        if sp_a > 0.0:
+                            captured_sl_px = sp_a
+                if algo_rows and hasattr(self._exchange, "fapiPrivateDeleteAlgoOpenOrders"):
+                    self._exchange.fapiPrivateDeleteAlgoOpenOrders({"symbol": clean_sym})
+                    ok = True
+            except Exception:
+                pass
         return ok, captured_sl_px
 
     async def cancel_symbol_orders(self, symbol: str) -> bool:

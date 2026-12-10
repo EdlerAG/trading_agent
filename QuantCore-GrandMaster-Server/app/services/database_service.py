@@ -933,6 +933,7 @@ class DatabaseService(IService):
         demo_anchor: float = 0.0,
         virtual_cap: float = 0.0,
         since_ts: str = "2026-11-22 16:00:00",
+        collateral_fx_reval_usd: float = 0.0,
     ) -> Dict[str, Any]:
         """Зводить бухгалтерський баланс рахунку за канонічними таблицями v2_decisions + v2_income_ledger/trades."""
         try:
@@ -985,7 +986,8 @@ class DatabaseService(IService):
                     realized_gross = inc_map.get("REALIZED_PNL", (0.0, 0))[0]
                     net_funding = inc_map.get("FUNDING_FEE", (0.0, 0))[0]
                     fees_abs = abs(inc_map.get("COMMISSION", (0.0, 0))[0])
-                    net_transfers = inc_map.get("TRANSFER", (0.0, 0))[0]
+                    net_transfers = inc_map.get("TRANSFER", (0.0, 0))[0] + inc_map.get("INTERNAL_TRANSFER", (0.0, 0))[0]
+                    non_trading_yield = inc_map.get("BFUSD_REWARD", (0.0, 0))[0]
                     source = "exchange_income_ledger"
                 else:
                     tr_r = conn.execute(
@@ -1001,6 +1003,7 @@ class DatabaseService(IService):
                     fees_abs = abs(float(tr_r["fe"] or 0.0)) if tr_r else 0.0
                     net_funding = float(fn_r["fn"] or 0.0) if fn_r else 0.0
                     net_transfers = 0.0
+                    non_trading_yield = 0.0
                     source = "trades_and_funding_fallback"
 
                 # На віртуальному демо-ліміті ($500) корекція старт-якоря враховує точний старт d0:
@@ -1021,6 +1024,8 @@ class DatabaseService(IService):
                     net_funding_usd=net_funding,
                     total_fees_usd=fees_abs,
                     net_transfers_usd=net_transfers,
+                    non_trading_yield_usd=non_trading_yield,
+                    collateral_fx_reval_usd=float(collateral_fx_reval_usd),
                 )
                 bridge["source"] = source
                 bridge["anchor_timestamp"] = rec0
